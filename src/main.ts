@@ -30,6 +30,7 @@ import {
 } from './world/terrainMesh';
 import {
   buildJunctionWorld,
+  buildNetworkTurnoutsAndBranches,
   buildPrahaHlnYard,
   buildTrackWorld,
   type TrackWorldHandle,
@@ -148,13 +149,21 @@ async function bootstrap(): Promise<void> {
   const stationWorlds: StationWorldHandle[] = [];
   const sceneryWorlds: SceneryWorldHandle[] = [];
 
-  // Trunk (Line 171): double-track, electrified, expanded 6-track Praha hl.n. yard, stations, scenery
+  // Trunk (Line 171): double-track, electrified, expanded 6-track Praha hl.n. yard, real-world turnouts & branches
   const trunkTrack = buildTrackWorld(trunkSpline);
   const prahaYard = buildPrahaHlnYard(trunkSpline);
+  const networkBranches = buildNetworkTurnoutsAndBranches(trunkSpline, terrain);
   const trunkCatenary = buildCatenaryWorld(trunkSpline);
   const trunkStations = buildStationsWorld(trunkSpline);
   const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true });
-  scene.add(trunkTrack.group, prahaYard, trunkCatenary.group, trunkStations.group, trunkScenery.group);
+  scene.add(
+    trunkTrack.group,
+    prahaYard,
+    networkBranches,
+    trunkCatenary.group,
+    trunkStations.group,
+    trunkScenery.group,
+  );
   trackWorlds.push(trunkTrack);
   catenaryWorlds.push(trunkCatenary);
   stationWorlds.push(trunkStations);

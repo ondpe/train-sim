@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../rail/trackSpline';
+import type { TerrainQuery } from '../physics/terrainQuery';
 
 export interface TrackWorldHandle {
   group: THREE.Group;
@@ -996,6 +997,428 @@ export function buildPrahaHlnYard(trunkSpline: TrackSpline): THREE.Group {
     box.position.set(p.x, p.y + 0.02, p.z);
     box.rotation.y = Math.atan2(p.tx, p.tz);
     group.add(box);
+  }
+
+  return group;
+}
+
+/**
+ * Builds realistic scenic turnouts (výhybky), double-track crossovers (kolejové spojky),
+ * station sidings, and diverging branch spurs along Line 171:
+ * - Post-Vinohradské tunely: double-track branch toward Praha-Vršovice / Benešov (Line 221)
+ * - Praha-Smíchov: north/south crossovers, sidings, and branch toward Rudná / Nučice (Line 173)
+ * - Velká Chuchle / Radotín: branch toward Branický most / Praha-Krč + Radotín crossovers & siding
+ * - Dobřichovice & Řevnice: double-track crossovers
+ * - Zadní Třebaň: Line 172 local branch toward Liteň / Lochovice
+ * - Beroun: approach crossovers, yard sidings, and diverging spur toward Plzeň / Rakovník
+ */
+export function buildNetworkTurnoutsAndBranches(
+  trunkSpline: TrackSpline,
+  terrain: TerrainQuery,
+): THREE.Group {
+  const group = new THREE.Group();
+  const halfSp = trunkSpline.halfTrackSpacingM;
+
+  const ballastMat = new THREE.MeshLambertMaterial({
+    color: '#5b544c',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  const embMat = new THREE.MeshLambertMaterial({
+    color: '#61724c',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  const railMat = new THREE.MeshPhongMaterial({
+    color: '#c2ccd6',
+    specular: new THREE.Color('#ffffff'),
+    shininess: 65,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const sleeperMat = new THREE.MeshLambertMaterial({ color: '#8e8d87', flatShading: true });
+  const timberMat = new THREE.MeshLambertMaterial({ color: '#6b5e50', flatShading: true });
+  const steelMat = new THREE.MeshLambertMaterial({ color: '#4d5761', flatShading: true });
+  const darkMat = new THREE.MeshLambertMaterial({ color: '#22262b', flatShading: true });
+  const whiteMat = new THREE.MeshLambertMaterial({ color: '#f2f5f8', flatShading: true });
+
+  const railProfileFor = (latCenter: number): [number, number][] => [
+    [latCenter - 0.055, -0.16],
+    [latCenter - 0.045, 0.0],
+    [latCenter + 0.045, 0.0],
+    [latCenter + 0.055, -0.16],
+  ];
+  const singleBallastProfile: [number, number][] = [
+    [-2.75, -0.62],
+    [-1.85, -0.15],
+    [1.85, -0.15],
+    [2.75, -0.62],
+  ];
+  const singleEmbProfile: [number, number][] = [
+    [-4.8, -2.4],
+    [-2.75, -0.58],
+    [2.75, -0.58],
+    [4.8, -2.4],
+  ];
+
+  const smoothstep = (t: number) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
+  };
+
+  const railPos: number[] = [];
+  const balPos: number[] = [];
+  const embPos: number[] = [];
+  const sleeperXF: { x: number; y: number; z: number; yaw: number; pitch: number }[] = [];
+  const timberXF: { x: number; y: number; z: number; yaw: number; pitch: number; w: number }[] = [];
+
+  const addSwitchMachine = (x: number, y: number, z: number, tx: number, tz: number, side: -1 | 1) => {
+    const swGroup = new THREE.Group();
+    swGroup.position.set(x, y, z);
+    swGroup.rotation.y = Math.atan2(tx, tz);
+    const localOut = -side;
+    const boxX = localOut * 1.95;
+    const motorBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.34, 0.95), steelMat);
+    motorBox.position.set(boxX, 0.02, 0);
+    const tieRod = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.06, 0.08), steelMat);
+    tieRod.position.set(localOut * 1.0, -0.08, 0);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.35, 0.1), darkMat);
+    post.position.set(boxX + localOut * 0.45, 0.62, 0.55);
+    const lanternBody = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), darkMat);
+    lanternBody.position.set(boxX + localOut * 0.45, 1.35, 0.55);
+    const arrowFace = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.45), whiteMat);
+    arrowFace.position.set(boxX + localOut * 0.45, 1.35, 0.55);
+    arrowFace.rotation.z = localOut * 0.35;
+    swGroup.add(motorBox, tieRod, post, lanternBody, arrowFace);
+    group.add(swGroup);
+  };
+
+  // Helper 1: Diverging branch spur (single or double track) curving smoothly off the mainline
+  const addDivergingSpur = (opts: {
+    s0: number;
+    side: -1 | 1;
+    dir?: 1 | -1;
+    lengthM: number;
+    turnRad: number;
+    doubleTrack?: boolean;
+    addMainCrossover?: boolean;
+  }) => {
+    const dir = opts.dir ?? 1;
+    const startLat = opts.side * halfSp;
+    const pStart = trunkSpline.sample(opts.s0, startLat);
+    const baseTx = pStart.tx * dir;
+    const baseTz = pStart.tz * dir;
+    const baseHeading = Math.atan2(baseTx, baseTz);
+
+    addSwitchMachine(pStart.x, pStart.y, pStart.z, baseTx, baseTz, (opts.side * dir) as -1 | 1);
+
+    const trackCount = opts.doubleTrack ? 2 : 1;
+    const step = 3.0;
+    const nSteps = Math.floor(opts.lengthM / step);
+
+    // Build centerline curve of the diverging spur (smooth curvature ramp-in over 90 m, then steady arc)
+    const centerPts: { x: number; y: number; z: number; tx: number; ty: number; tz: number; rx: number; rz: number; u: number }[] = [];
+    let cx = pStart.x;
+    let cz = pStart.z;
+    let cy = pStart.y;
+    for (let i = 0; i <= nSteps; i++) {
+      const u = i * step;
+      // Smooth heading deflection: 0 at u=0, curving toward opts.side * dir
+      const bendFrac = smoothstep(Math.min(1, u / 130));
+      // In atan2(tx, tz) angle space, turning right (+rx = -tz, +rz = tx) DECREASES heading angle!
+      const heading = baseHeading - opts.side * dir * opts.turnRad * bendFrac;
+      const tx = Math.sin(heading);
+      const tz = Math.cos(heading);
+      const rx = -tz;
+      const rz = tx;
+
+      if (i > 0) {
+        cx += tx * step;
+        cz += tz * step;
+        const groundY = terrain.sampleRawHeight(cx, cz) + 0.65;
+        const blendGround = smoothstep((u - 35) / 85);
+        const targetY = pStart.y * (1 - blendGround) + Math.max(pStart.y - 3.5, Math.min(pStart.y + 5.5, groundY)) * blendGround;
+        cy = cy * 0.72 + targetY * 0.28;
+      }
+
+      const prevY = i > 0 ? centerPts[i - 1].y : cy;
+      const ty = i > 0 ? (cy - prevY) / step : pStart.ty * dir;
+      centerPts.push({ x: cx, y: cy, z: cz, tx, ty, tz, rx, rz, u });
+    }
+
+    for (let ti = 0; ti < trackCount; ti++) {
+      // Second track sits 4.2 m on the outer diverging side of track 0
+      const latShift = ti === 0 ? 0 : opts.side * dir * 4.2;
+      const pts = centerPts.map((p) => {
+        const shiftBlend = ti === 0 ? 0 : smoothstep(Math.min(1, p.u / 75));
+        const off = latShift * shiftBlend;
+        return {
+          x: p.x + p.rx * off,
+          y: p.y,
+          z: p.z + p.rz * off,
+          tx: p.tx,
+          ty: p.ty,
+          tz: p.tz,
+          rx: p.rx,
+          rz: p.rz,
+          u: p.u,
+        };
+      });
+
+      appendExtrudedProfile(pts, railProfileFor(-RAIL_HALF_GAUGE), railPos);
+      appendExtrudedProfile(pts, railProfileFor(RAIL_HALF_GAUGE), railPos);
+      const balSlice = pts.filter((p) => p.u >= 18);
+      appendExtrudedProfile(balSlice, singleBallastProfile, balPos);
+      appendExtrudedProfile(balSlice, singleEmbProfile, embPos);
+
+      // Sleepers after switch timber zone (u >= 32 m)
+      for (let u = 32; u < opts.lengthM - 2; u += 0.9) {
+        const idx = Math.min(pts.length - 2, Math.floor(u / step));
+        const f = (u - idx * step) / step;
+        const a = pts[idx];
+        const b = pts[idx + 1];
+        const x = a.x + (b.x - a.x) * f;
+        const y = a.y + (b.y - a.y) * f;
+        const z = a.z + (b.z - a.z) * f;
+        sleeperXF.push({
+          x,
+          y: y - 0.19,
+          z,
+          yaw: Math.atan2(a.tx, a.tz),
+          pitch: -Math.asin(Math.max(-0.5, Math.min(0.5, a.ty))),
+        });
+      }
+    }
+
+    // Long switch timbers for u in [0..32] m
+    for (let u = 0; u <= 32; u += 0.85) {
+      const mP = trunkSpline.sample(opts.s0 + u * dir, startLat);
+      const idx = Math.min(centerPts.length - 2, Math.floor(u / step));
+      const f = (u - idx * step) / step;
+      const bP = centerPts[idx];
+      const bN = centerPts[idx + 1];
+      const bx = bP.x + (bN.x - bP.x) * f;
+      const bz = bP.z + (bN.z - bP.z) * f;
+      const sep = (bx - mP.x) * mP.rx + (bz - mP.z) * mP.rz;
+      const minLat = Math.min(0, sep) - 1.3;
+      const maxLat = Math.max(0, sep) + 1.3;
+      const w = Math.min(6.2, maxLat - minLat);
+      const midLat = (minLat + maxLat) * 0.5;
+      timberXF.push({
+        x: mP.x + mP.rx * midLat,
+        y: mP.y - 0.185,
+        z: mP.z + mP.rz * midLat,
+        yaw: Math.atan2(mP.tx, mP.tz),
+        pitch: -Math.asin(Math.max(-0.5, Math.min(0.5, mP.ty))),
+        w,
+      });
+    }
+
+    if (opts.addMainCrossover) {
+      addCrossover(opts.s0 - dir * 105, opts.s0 - dir * 20, -opts.side as -1 | 1, opts.side);
+    }
+  };
+
+  // Helper 2: Double-track crossover (kolejová spojka) connecting lat0 -> lat1 over [sA, sB]
+  const addCrossover = (sA: number, sB: number, sideFrom: -1 | 1, sideTo: -1 | 1) => {
+    const s0 = Math.min(sA, sB);
+    const s1 = Math.max(sA, sB);
+    const lat0 = sideFrom * halfSp;
+    const lat1 = sideTo * halfSp;
+    const len = Math.max(20, s1 - s0);
+    const pts: { x: number; y: number; z: number; rx: number; rz: number }[] = [];
+    for (let s = s0; s <= s1 + 0.01; s += 2.0) {
+      const cs = Math.min(s1, s);
+      const l0 = lat0 + (lat1 - lat0) * smoothstep((cs - s0) / len);
+      const p0 = trunkSpline.sample(cs, l0);
+      const cs2 = Math.min(s1 + 1, cs + 0.6);
+      const l1 = lat0 + (lat1 - lat0) * smoothstep((cs2 - s0) / len);
+      const p1 = trunkSpline.sample(cs2, l1);
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      pts.push({ x: p0.x, y: p0.y, z: p0.z, rx: -dz / dl, rz: dx / dl });
+    }
+    appendExtrudedProfile(pts, railProfileFor(-RAIL_HALF_GAUGE), railPos);
+    appendExtrudedProfile(pts, railProfileFor(RAIL_HALF_GAUGE), railPos);
+
+    for (let s = s0 + 6; s <= s1 - 6; s += 0.95) {
+      const l0 = lat0 + (lat1 - lat0) * smoothstep((s - s0) / len);
+      const p0 = trunkSpline.sample(s, l0);
+      const p1 = trunkSpline.sample(s + 0.6, lat0 + (lat1 - lat0) * smoothstep((s + 0.6 - s0) / len));
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const dz = p1.z - p0.z;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      sleeperXF.push({
+        x: p0.x,
+        y: p0.y - 0.19,
+        z: p0.z,
+        yaw: Math.atan2(dx, dz),
+        pitch: -Math.asin(Math.max(-0.5, Math.min(0.5, dy / dl))),
+      });
+    }
+
+    const pStart = trunkSpline.sample(s0, lat0);
+    const pEnd = trunkSpline.sample(s1, lat1);
+    addSwitchMachine(pStart.x, pStart.y, pStart.z, pStart.tx, pStart.tz, sideFrom);
+    addSwitchMachine(pEnd.x, pEnd.y, pEnd.z, -pEnd.tx, -pEnd.tz, -sideTo as -1 | 1);
+  };
+
+  // Helper 3: Parallel station / freight siding loop branching out and rejoining
+  const addSidingLoop = (sStart: number, sEnd: number, side: -1 | 1, outerOffsetM: number) => {
+    const baseLat = side * halfSp;
+    const peakLat = side * (halfSp + outerOffsetM);
+    const blendM = 70;
+    const latAt = (s: number) => {
+      if (s < sStart + blendM) return baseLat + (peakLat - baseLat) * smoothstep((s - sStart) / blendM);
+      if (s > sEnd - blendM) return peakLat + (baseLat - peakLat) * smoothstep((s - (sEnd - blendM)) / blendM);
+      return peakLat;
+    };
+    const pts: { x: number; y: number; z: number; rx: number; rz: number; s: number }[] = [];
+    for (let s = sStart; s <= sEnd + 0.01; s += 3.0) {
+      const cs = Math.min(sEnd, s);
+      const p0 = trunkSpline.sample(cs, latAt(cs));
+      const p1 = trunkSpline.sample(Math.min(sEnd + 1, cs + 0.6), latAt(Math.min(sEnd, cs + 0.6)));
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      pts.push({ x: p0.x, y: p0.y, z: p0.z, rx: -dz / dl, rz: dx / dl, s: cs });
+    }
+    appendExtrudedProfile(pts, railProfileFor(-RAIL_HALF_GAUGE), railPos);
+    appendExtrudedProfile(pts, railProfileFor(RAIL_HALF_GAUGE), railPos);
+    const balSlice = pts.filter((p) => p.s >= sStart + 18 && p.s <= sEnd - 18);
+    appendExtrudedProfile(balSlice, singleBallastProfile, balPos);
+    appendExtrudedProfile(balSlice, singleEmbProfile, embPos);
+
+    for (let s = sStart + 16; s <= sEnd - 16; s += 0.95) {
+      const p0 = trunkSpline.sample(s, latAt(s));
+      const p1 = trunkSpline.sample(s + 0.6, latAt(s + 0.6));
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const dz = p1.z - p0.z;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      sleeperXF.push({
+        x: p0.x,
+        y: p0.y - 0.19,
+        z: p0.z,
+        yaw: Math.atan2(dx, dz),
+        pitch: -Math.asin(Math.max(-0.5, Math.min(0.5, dy / dl))),
+      });
+    }
+    const pA = trunkSpline.sample(sStart, baseLat);
+    const pB = trunkSpline.sample(sEnd, baseLat);
+    addSwitchMachine(pA.x, pA.y, pA.z, pA.tx, pA.tz, side);
+    addSwitchMachine(pB.x, pB.y, pB.z, -pB.tx, -pB.tz, -side as -1 | 1);
+  };
+
+  // === REAL-WORLD JUNCTIONS, CROSSOVERS & SIDINGS ALONG LINE 171 ===
+
+  // 1. Za Vinohradskými tunely — odbočka směr Praha-Vršovice / Benešov (Trať 221, double-track!)
+  addDivergingSpur({
+    s0: 1668,
+    side: -1,
+    lengthM: 280,
+    turnRad: 0.44,
+    doubleTrack: true,
+    addMainCrossover: false,
+  });
+  addCrossover(1675, 1748, 1, -1);
+
+  // 2. Praha-Smíchov — severní & jižní zhlaví, staniční koleje a odbočka Rudná / Nučice (Trať 173)
+  addCrossover(4350, 4445, 1, -1);
+  addCrossover(4790, 4885, -1, 1);
+  addSidingLoop(4440, 4860, -1, 4.4);
+  addDivergingSpur({
+    s0: 4930,
+    side: 1,
+    lengthM: 260,
+    turnRad: 0.42,
+    doubleTrack: false,
+    addMainCrossover: false,
+  });
+  addSidingLoop(4890, 5220, -1, 4.6);
+
+  // 3. Velká Chuchle / Radotín — odbočka Branický most (Praha-Krč / Most Inteligence) + Radotín zhlaví
+  addDivergingSpur({
+    s0: 12480,
+    side: -1,
+    lengthM: 300,
+    turnRad: 0.48,
+    doubleTrack: true,
+    addMainCrossover: true,
+  });
+  addCrossover(13660, 13755, 1, -1);
+  addSidingLoop(13720, 14160, 1, 4.5);
+  addCrossover(14080, 14175, -1, 1);
+
+  // 4. Dobřichovice & Řevnice — traťové kolejové spojky
+  addCrossover(23520, 23615, 1, -1);
+  addCrossover(27360, 27455, -1, 1);
+
+  // 5. Zadní Třebaň — odbočka lokálky Trať 172 směr Liteň / Lochovice
+  addDivergingSpur({
+    s0: 30540,
+    side: -1,
+    lengthM: 260,
+    turnRad: 0.45,
+    doubleTrack: false,
+    addMainCrossover: true,
+  });
+
+  // 6. Beroun — rozvětvení před cílovou stanicí (směr Plzeň / Rakovník + staniční koleje)
+  addDivergingSpur({
+    s0: 42240,
+    side: 1,
+    lengthM: 280,
+    turnRad: 0.4,
+    doubleTrack: true,
+    addMainCrossover: true,
+  });
+  addSidingLoop(42380, 42780, -1, 4.5);
+
+  const mEmb = makeMesh(embPos, embMat);
+  const mBal = makeMesh(balPos, ballastMat);
+  const mRail = makeMesh(railPos, railMat);
+  if (mEmb) group.add(mEmb);
+  if (mBal) group.add(mBal);
+  if (mRail) group.add(mRail);
+
+  const dummy = new THREE.Object3D();
+  if (sleeperXF.length > 0) {
+    const sGeo = new THREE.BoxGeometry(2.5, 0.14, 0.24);
+    const sMesh = new THREE.InstancedMesh(sGeo, sleeperMat, sleeperXF.length);
+    for (let i = 0; i < sleeperXF.length; i++) {
+      const t = sleeperXF[i];
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.set(t.pitch, t.yaw, 0, 'YXZ');
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      sMesh.setMatrixAt(i, dummy.matrix);
+    }
+    sMesh.instanceMatrix.needsUpdate = true;
+    group.add(sMesh);
+  }
+
+  if (timberXF.length > 0) {
+    const tGeo = new THREE.BoxGeometry(1, 0.15, 0.26);
+    const tMesh = new THREE.InstancedMesh(tGeo, timberMat, timberXF.length);
+    for (let i = 0; i < timberXF.length; i++) {
+      const t = timberXF[i];
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.set(t.pitch, t.yaw, 0, 'YXZ');
+      dummy.scale.set(t.w, 1, 1);
+      dummy.updateMatrix();
+      tMesh.setMatrixAt(i, dummy.matrix);
+    }
+    tMesh.instanceMatrix.needsUpdate = true;
+    group.add(tMesh);
   }
 
   return group;
