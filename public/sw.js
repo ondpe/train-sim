@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cz-flight-sim-v5';
+const CACHE_NAME = 'cz-train-sim-v1';
 
 const PRECACHE_URLS = [
   './',
@@ -32,13 +32,10 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-
-  // Never cache live METAR API requests or external endpoints
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
 
-  // Navigation / HTML: Network-first with cache fallback for offline PWA launch
   if (req.mode === 'navigate' || url.pathname.endsWith('.html')) {
     event.respondWith(
       fetch(req)
@@ -52,7 +49,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static terrain, airports, infra, cover, buildings & hashed JS/CSS bundles: Cache-first
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;

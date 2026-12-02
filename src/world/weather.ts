@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import { DEG_TO_RAD, KT_TO_MPS } from '../physics/atmosphere';
 import { metarToPreset, type ParsedMetar } from './metar';
+
+const DEG_TO_RAD = Math.PI / 180;
+const KT_TO_MPS = 0.514444;
 
 export interface WeatherPreset {
   level: number;
@@ -82,11 +84,11 @@ const C_GROUND_DAY = new THREE.Color('#5a6b48');
 
 export class WeatherSystem {
   readonly state: WeatherState = {
-    level: 0,
+    level: 1,
     windFromDeg: 250,
-    timeHours: 14.5,
+    timeHours: 8.0,
     timeScale: 1,
-    maxVisibilityKm: 55,
+    maxVisibilityKm: 18,
     qnhHpa: 1013,
     liveMetar: null,
   };
@@ -225,10 +227,32 @@ export class WeatherSystem {
     return Math.min(p.visibilityM, capM);
   }
 
-  /** Recommended camera.far (m) matched to visibility so GPU frustum culling skips invisible chunks */
+  /** Recommended camera.far (m) matched to ground-level train visibility for sharp depth precision */
   getRecommendedFarM(): number {
     const effVis = this.getEffectiveVisibilityM();
-    return Math.min(220000, Math.max(24000, effVis * 2.15));
+    return Math.min(28000, Math.max(4500, effVis * 1.45));
+  }
+
+  getRainIntensity(): number {
+    return this.preset.rainIntensity;
+  }
+
+  /** Smooth darkness factor [0 = bright day, 1 = deep night] based on solar elevation + storm cloud cover */
+  getDarknessFactor(): number {
+    const h = this.state.timeHours;
+    const latRad = 49.99 * DEG_TO_RAD;
+    const hourAngle = ((h - 12.2) / 12) * Math.PI;
+    const sinElev =
+      Math.sin(latRad) * Math.sin(this.declRad) +
+      Math.cos(latRad) * Math.cos(this.declRad) * Math.cos(hourAngle);
+    const sunElev = Math.asin(Math.max(-1, Math.min(1, sinElev)));
+    const dayFactor = Math.max(0, Math.min(1, (sunElev + 0.06) / 0.36));
+    const stormBoost = this.preset.cloudDarkness * 0.42;
+    return Math.max(0, Math.min(1, (1 - dayFactor) + stormBoost * dayFactor));
+  }
+
+  isNight(): boolean {
+    return this.getDarknessFactor() > 0.55;
   }
 
   setLevel(level: number): void {
@@ -241,7 +265,7 @@ export class WeatherSystem {
   }
 
   setMaxVisibilityKm(km: number): void {
-    this.state.maxVisibilityKm = Math.max(15, Math.min(140, Math.round(km)));
+    this.state.maxVisibilityKm = Math.max(4, Math.min(35, Math.round(km)));
     this.skyDirty = true;
   }
 

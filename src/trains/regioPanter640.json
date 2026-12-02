@@ -1,0 +1,59 @@
+{
+  "id": "regiopanter_640",
+  "name": "Škoda RegioPanter 640 (3-vozový)",
+  "shortName": "ČD 640",
+  "manufacturer": "Škoda Transportation",
+  "description": "Třívozová elektrická nízkopodlažní jednotka 7Ev (2 040 kW, 160 km/h, 79,4 m) v nátěru ČD Najbrt.",
+  "totalLengthM": 79.4,
+  "massKg": 156000,
+  "drivenMassFraction": 0.58,
+  "rotationalFactor": 0.08,
+  "maxSpeedKmh": 160,
+  "maxPowerW": 2040000,
+  "maxTractiveForceN": 205000,
+  "maxEdbForceN": 165000,
+  "maxPneumaticBrakeN": 195000,
+  "emergencyBrakeN": 255000,
+  "davisA": 2400,
+  "davisB": 68,
+  "davisC": 5.8,
+  "lineVoltageKv": 3.0,
+  "cabEyeHeightM": 2.85,
+  "cars": [
+    {
+      "role": "head_front",
+      "lengthM": 26.8,
+      "widthM": 2.84,
+      "heightM": 3.95,
+      "bogieOffsetM": 9.3,
+      "hasPantograph": true,
+      "doorPositionsM": [-4.8, 4.4]
+    },
+    {
+      "role": "middle",
+      "lengthM": 25.0,
+      "widthM": 2.84,
+      "heightM": 3.95,
+      "bogieOffsetM": 9.0,
+      "hasPantograph": false,
+      "doorPositionsM": [-5.2, 5.2]
+    },
+    {
+      "role": "head_rear",
+      "lengthM": 26.8,
+      "widthM": 2.84,
+      "heightM": 3.95,
+      "bogieOffsetM": 9.3,
+      "hasPantograph": true,
+      "doorPositionsM": [-4.4, 4.8]
+    }
+  ],
+  "livery": {
+    "bodyLight": "#e6ecf2",
+    "bodyBlue": "#0055a4",
+    "accentCyan": "#00a2e8",
+    "roofGrey": "#5e6773",
+    "windowDark": "#18212b",
+    "bogieDark": "#2c3138"
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "name": "prague-flight-sim",
+  "name": "czech-train-sim",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "data:prague": "node scripts/build-prague.mjs"
+    "data:praha-beroun": "node scripts/build-praha-beroun.mjs"
   },
   "dependencies": {
     "earcut": "^3.0.1",

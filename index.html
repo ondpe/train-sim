@@ -6,39 +6,27 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>Czech 3D Flight Simulator — Letecký simulátor nad Českem</title>
+    <title>Czech 3D Train Simulator — Praha hl.n. – Beroun (Škoda RegioPanter)</title>
     <meta
       name="description"
-      content="3D letecký simulátor v prohlížeči nad celou Českou republikou (510×310 km, 126 letišť, LKPR/LKTB/LKMT, PAPI, ILS HUD, vzdušné prostory, reálné počasí METAR)."
+      content="3D vlakový simulátor v prohlížeči na trati 171 Praha hl.n. – Beroun (Linka S7) s elektrickými jednotkami Škoda RegioPanter řady 640 a 650, návěstidly a jízdním řádem."
     />
     <meta name="theme-color" content="#0d1520" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="CZ Flight Sim" />
+    <meta name="apple-mobile-web-app-title" content="CZ Train Sim" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content="Czech 3D Flight Simulator" />
-    <meta
-      property="og:description"
-      content="3D letecký simulátor v prohlížeči nad celou Českou republikou se 126 letišti, 6-DoF fyzikou, PAPI, ILS HUD a navigační mapou."
-    />
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="Czech 3D Flight Simulator" />
-    <meta
-      name="twitter:description"
-      content="3D letecký simulátor nad Českou republikou s 6-DoF fyzikou, PAPI, ILS HUD a živým počasím."
-    />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div id="viewport"></div>
-    <svg id="hud" viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid meet"></svg>
     <div id="top-bar"></div>
+    <div id="timetable-card"></div>
     <div id="instruments"></div>
-    <div id="pointer-hint"><b>M</b> myš • <b>N</b> mapa • <b>1–9</b> tah</div>
+    <div id="pointer-hint"><b>W/S</b> tah &amp; brzda • <b>O</b> dveře • <b>H</b> houkačka • <b>C</b> kamera • <b>N</b> mapa</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

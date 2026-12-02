@@ -1,0 +1,50 @@
+{
+  "id": "regiopanter_650",
+  "name": "Škoda RegioPanter 650 (2-vozový)",
+  "shortName": "ČD 650",
+  "manufacturer": "Škoda Transportation",
+  "description": "Dvouvozová elektrická nízkopodlažní jednotka 7Ev (1 360 kW, 160 km/h, 52,9 m) v nátěru ČD Najbrt.",
+  "totalLengthM": 52.9,
+  "massKg": 106000,
+  "drivenMassFraction": 0.62,
+  "rotationalFactor": 0.08,
+  "maxSpeedKmh": 160,
+  "maxPowerW": 1360000,
+  "maxTractiveForceN": 145000,
+  "maxEdbForceN": 115000,
+  "maxPneumaticBrakeN": 140000,
+  "emergencyBrakeN": 182000,
+  "davisA": 1750,
+  "davisB": 48,
+  "davisC": 4.9,
+  "lineVoltageKv": 3.0,
+  "cabEyeHeightM": 2.85,
+  "cars": [
+    {
+      "role": "head_front",
+      "lengthM": 26.2,
+      "widthM": 2.84,
+      "heightM": 3.95,
+      "bogieOffsetM": 9.1,
+      "hasPantograph": true,
+      "doorPositionsM": [-4.6, 4.4]
+    },
+    {
+      "role": "head_rear",
+      "lengthM": 26.2,
+      "widthM": 2.84,
+      "heightM": 3.95,
+      "bogieOffsetM": 9.1,
+      "hasPantograph": true,
+      "doorPositionsM": [-4.4, 4.6]
+    }
+  ],
+  "livery": {
+    "bodyLight": "#e6ecf2",
+    "bodyBlue": "#0055a4",
+    "accentCyan": "#00a2e8",
+    "roofGrey": "#5e6773",
+    "windowDark": "#18212b",
+    "bogieDark": "#2c3138"
+  }
+}

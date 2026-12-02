@@ -1,7 +1,7 @@
 {
-  "name": "Czech 3D Flight Simulator",
-  "short_name": "CZ Flight Sim",
-  "description": "3D letecký simulátor nad celou Českou republikou s 6-DoF fyzikou, gyroskopickým ovládáním, PAPI, ILS HUD a navigační mapou.",
+  "name": "Czech 3D Train Simulator — Praha–Beroun",
+  "short_name": "CZ Train Sim",
+  "description": "3D vlakový simulátor na trati 171 Praha hl.n. – Beroun s jednotkami Škoda RegioPanter 640 a 650.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

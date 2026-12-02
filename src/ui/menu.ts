@@ -1,28 +1,15 @@
-import type { AircraftSpec } from '../aircraft/types';
-import type { BuildingMode, IlsStation } from '../world/types';
+import type { TrainSpec } from '../trains/types';
+import type { ServicePreset } from '../rail/timetable';
+import type { CameraMode } from '../input/trainControls';
+import type { BuildingMode } from '../world/types';
 import type { ParsedMetar } from '../world/metar';
 import type { PerformanceStats } from '../world/terrainMesh';
 import { WEATHER_PRESETS, type WeatherState } from '../world/weather';
 
-export interface StartPreset {
-  id: string;
-  label: string;
-  x: number;
-  y: number;
-  z: number;
-  headingDeg: number;
-  speedKt: number;
-  pitchDeg: number;
-  airborne: boolean;
-  defaultIlsId?: string;
-}
-
 export interface TopBarCallbacks {
-  onAircraftChange: (id: string) => void;
-  onPresetChange: (presetId: string) => void;
-  onIlsChange: (ilsId: string | null) => void;
-  onHudToggle: (visible: boolean) => void;
-  onAutoYawToggle: (enabled: boolean) => void;
+  onTrainChange: (id: string) => void;
+  onServiceChange: (serviceId: string) => void;
+  onCameraCycle: () => void;
   onNavMapToggle: () => void;
   onAudioToggle: () => boolean;
   onReset: () => void;
@@ -32,13 +19,11 @@ export interface TopBarCallbacks {
   onMobileToggle: () => boolean;
 }
 
-const ICO_PLANE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/></svg>`;
-const ICO_PIN = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`;
-const ICO_ILS = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><circle cx="12" cy="12" r="2"/></svg>`;
+const ICO_TRAIN = `<svg class="ui-ico" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M12 3v8M8 15h.01M16 15h.01M7 21l2-3M17 21l-2-3"/></svg>`;
+const ICO_ROUTE = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>`;
+const ICO_CAM = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>`;
 const ICO_MAP = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>`;
 const ICO_WX = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`;
-const ICO_HUD = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>`;
-const ICO_YAW = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
 const ICO_MOBILE = `<svg class="ui-ico" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="18" y1="12" x2="18.01" y2="12"/></svg>`;
 const ICO_VOL_ON = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
 const ICO_VOL_OFF = `<svg class="ui-ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
@@ -56,48 +41,41 @@ function formatTime(hours: number): string {
 
 export function buildTopBar(
   container: HTMLElement,
-  aircraftList: AircraftSpec[],
-  presets: StartPreset[],
-  ilsStations: IlsStation[],
+  trainList: TrainSpec[],
+  services: ServicePreset[],
   initialWeather: WeatherState,
   callbacks: TopBarCallbacks,
 ): {
-  setIlsValue: (id: string | null) => void;
   setPauseBanner: (paused: boolean) => void;
   setNavMapActive: (open: boolean) => void;
   setMobileActive: (on: boolean) => void;
   setAudioActive: (on: boolean) => void;
+  setCameraLabel: (mode: CameraMode) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   container.innerHTML = `
     <div class="bar-group">
-      <span class="brand" title="3D letecký simulátor — Česká republika">CZ SIM</span>
-      <label class="bar-field" title="Letadlo">
-        ${ICO_PLANE}
-        <select id="sel-aircraft"></select>
+      <span class="brand" title="Český 3D vlakový simulátor — Trať 171 Praha hl.n. – Beroun">CZ RAIL</span>
+      <label class="bar-field" title="Elektrická jednotka">
+        ${ICO_TRAIN}
+        <select id="sel-train"></select>
       </label>
-      <label class="bar-field" title="Startovní pozice">
-        ${ICO_PIN}
-        <select id="sel-preset"></select>
-      </label>
-      <label class="bar-field" title="Naladění ILS">
-        ${ICO_ILS}
-        <select id="sel-ils"></select>
+      <label class="bar-field" title="Jízdní řád / linka">
+        ${ICO_ROUTE}
+        <select id="sel-service"></select>
       </label>
     </div>
     <div class="bar-group">
-      <button id="btn-nav" class="bar-btn icon-btn" title="Navigační mapa [N]">${ICO_MAP}</button>
-      <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, dohled, výkon a čas dne">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
-      <button id="btn-mobile" class="bar-btn icon-btn" title="Mobilní / gyroskopický kokpit">${ICO_MOBILE}</button>
-      <button id="btn-hud" class="bar-btn icon-btn active" title="HUD displej">${ICO_HUD}</button>
-      <button id="btn-autoyaw" class="bar-btn icon-btn active" title="Auto-koordinace směrovky">${ICO_YAW}</button>
-      <button id="btn-audio" class="bar-btn icon-btn" title="Zvuk motoru">${ICO_VOL_OFF}</button>
-      <button id="btn-reset" class="bar-btn icon-btn" title="Reset pozice [Backspace]">${ICO_RESET}</button>
+      <button id="btn-cam" class="bar-btn wx-btn" title="Přepnout kameru [C]">${ICO_CAM}<span id="btn-cam-txt">Kabina</span></button>
+      <button id="btn-nav" class="bar-btn icon-btn" title="Traťová mapa [N]">${ICO_MAP}</button>
+      <button id="btn-weather" class="bar-btn wx-btn" title="Počasí, čas dne a výkon">${ICO_WX}<span id="btn-weather-txt">${initialWeather.level} · ${formatTime(initialWeather.timeHours)}</span></button>
+      <button id="btn-mobile" class="bar-btn icon-btn" title="Dotykový pult">${ICO_MOBILE}</button>
+      <button id="btn-audio" class="bar-btn icon-btn" title="Zvuky vlaku">${ICO_VOL_OFF}</button>
+      <button id="btn-reset" class="bar-btn icon-btn" title="Restartovat spoj [Backspace]">${ICO_RESET}</button>
       <button id="btn-help" class="bar-btn icon-btn" title="Ovládání">${ICO_HELP}</button>
     </div>
   `;
 
-  // Mount overlays directly on document.body so #top-bar's backdrop-filter doesn't trap position:fixed
   document.getElementById('pause-banner')?.remove();
   document.getElementById('help-modal')?.remove();
   document.getElementById('weather-modal')?.remove();
@@ -114,23 +92,23 @@ export function buildTopBar(
   helpModal.innerHTML = `
     <div class="help-card">
       <div class="help-header">
-        <strong>Ovládání</strong>
+        <strong>Ovládání — Škoda RegioPanter</strong>
         <button id="btn-help-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
       </div>
       <div class="help-grid">
-        <div><b>N</b></div><div>Mapa ČR (klik na letiště: start/cíl • pravý klik: přesun)</div>
-        <div><b>M</b></div><div>Myš jako knipl (Pointer Lock; Esc uvolní)</div>
-        <div><b>↑ ↓ ← →</b></div><div>Knipl klávesnicí (↓ přitáhnout, ↑ potlačit)</div>
-        <div><b>C</b></div><div>Vycentrování kniplu</div>
-        <div><b>0</b></div><div>Motor zap / vyp</div>
-        <div><b>1 – 9</b></div><div>Tah (1 volnoběh, 9 plný)</div>
-        <div><b>A / D</b></div><div>Směrovka a příďové kolo</div>
-        <div><b>W / S / kolečko</b></div><div>Trim výškovky</div>
-        <div><b>F / R</b></div><div>Klapky +1 / −1</div>
-        <div><b>G</b></div><div>Podvozek</div>
-        <div><b>, / .</b></div><div>Levá / pravá brzda</div>
-        <div><b>Mezerník</b></div><div>Parkovací brzda</div>
-        <div><b>P / Backspace</b></div><div>Pauza / Reset</div>
+        <div><b>W / S</b> nebo <b>↑ / ↓</b></div><div>Jízdní / brzdový kontrolér (Tah ↔ Brzda)</div>
+        <div><b>X</b> nebo <b>0</b></div><div>Výběh (nulový tah i brzda)</div>
+        <div><b>Mezerník</b></div><div>Rychlobrzda / uvolnění po zásahu SPAD</div>
+        <div><b>O</b></div><div>Otevřít / zavřít dveře (u nástupiště)</div>
+        <div><b>H</b></div><div>Dvoutónová houkačka</div>
+        <div><b>K</b></div><div>ARR tempomat (W/S mění cílovou rychlost po 5 km/h)</div>
+        <div><b>U / L</b></div><div>Sběrač (pantograf) / Reflektory</div>
+        <div><b>R</b></div><div>Změna směru jízdy (jen při stání)</div>
+        <div><b>C</b></div><div>Přepnout kameru (Kabina / Venkovní / Traťová)</div>
+        <div><b>Myš / A / D</b></div><div>Otáčení a zoom venkovní kamery</div>
+        <div><b>T</b></div><div>Přeskočit čekání na plánovaný odjezd ve stanici</div>
+        <div><b>N</b></div><div>Traťová mapa (klik na stanici přesune vlak)</div>
+        <div><b>P / Backspace</b></div><div>Pauza / Restartovat spoj</div>
       </div>
     </div>
   `;
@@ -139,7 +117,7 @@ export function buildTopBar(
   const weatherModal = document.createElement('div');
   weatherModal.id = 'weather-modal';
   weatherModal.className = 'help-modal hidden';
-  const initPreset = WEATHER_PRESETS[initialWeather.level] ?? WEATHER_PRESETS[0];
+  const initPreset = WEATHER_PRESETS[initialWeather.level] ?? WEATHER_PRESETS[1];
   weatherModal.innerHTML = `
     <div class="help-card weather-card">
       <div class="help-header">
@@ -149,7 +127,7 @@ export function buildTopBar(
 
       <div class="wx-section wx-live-box">
         <div class="wx-row">
-          <button id="btn-live-metar" class="bar-btn wx-live-btn" title="Načíst aktuální METAR LKPR a pražský čas">${ICO_LIVE}<span>METAR LKPR</span></button>
+          <button id="btn-live-metar" class="bar-btn wx-live-btn" title="Načíst reálné počasí Praha">${ICO_LIVE}<span>Živé počasí Praha</span></button>
           <span id="wx-live-status" class="wx-sub">Ruční</span>
         </div>
         <div id="wx-metar-raw" class="wx-metar-raw hidden"></div>
@@ -157,37 +135,30 @@ export function buildTopBar(
 
       <div class="wx-section">
         <div class="wx-row">
-          <label for="wx-level"><b>Počasí (0–9)</b></label>
+          <label for="wx-level"><b>Počasí (0–9, déšť ovlivňuje adhezi)</b></label>
           <span id="wx-level-label" class="wx-val">${initPreset.name}</span>
         </div>
         <input id="wx-level" type="range" min="0" max="9" step="1" value="${initialWeather.level}" />
-        <div id="wx-summary" class="wx-sub"></div>
         <div class="wx-chips">
-          <button class="bar-btn" data-wx="0">0 CAVOK</button>
+          <button class="bar-btn" data-wx="0">0 Jasno</button>
           <button class="bar-btn" data-wx="3">3 Oblačno</button>
-          <button class="bar-btn" data-wx="6">6 Přeháňky</button>
-          <button class="bar-btn" data-wx="9">9 Bouře</button>
+          <button class="bar-btn" data-wx="6">6 Déšť</button>
+          <button class="bar-btn" data-wx="8">8 Bouřka</button>
         </div>
       </div>
 
       <div class="wx-section">
         <div class="wx-row">
-          <label for="wx-vis"><b>Max. viditelnost (CAVOK)</b></label>
+          <label for="wx-vis"><b>Dohlednost</b></label>
           <span id="wx-vis-label" class="wx-val">${initialWeather.maxVisibilityKm} km</span>
         </div>
-        <input id="wx-vis" type="range" min="15" max="140" step="5" value="${initialWeather.maxVisibilityKm}" />
-        <div class="wx-chips">
-          <button class="bar-btn" data-vis="25" title="Vyšší FPS, kratší dohled">25 km</button>
-          <button class="bar-btn" data-vis="55" title="Vyvážený dohled">55 km</button>
-          <button class="bar-btn" data-vis="90" title="Široký VFR výhled">90 km</button>
-          <button class="bar-btn" data-vis="140" title="Křišťálová viditelnost na hory">140 km</button>
-        </div>
+        <input id="wx-vis" type="range" min="4" max="35" step="1" value="${initialWeather.maxVisibilityKm}" />
         <div class="wx-row" style="margin-top:4px;">
-          <span title="Adaptivně řídí 3D budovy podle aktuálního FPS"><b>3D budovy</b></span>
+          <span><b>3D budovy</b></span>
           <div class="wx-chips">
-            <button class="bar-btn active" data-bldg="auto" title="Automaticky dle FPS">Auto</button>
-            <button class="bar-btn" data-bldg="off" title="Vypnout 3D budovy (max FPS)">Vyp</button>
-            <button class="bar-btn" data-bldg="high" title="Vždy 100 % budov v okolí">Vše</button>
+            <button class="bar-btn active" data-bldg="auto">Auto</button>
+            <button class="bar-btn" data-bldg="off">Vyp</button>
+            <button class="bar-btn" data-bldg="high">Vše</button>
           </div>
         </div>
         <div id="wx-perf-status" class="wx-sub"></div>
@@ -195,78 +166,50 @@ export function buildTopBar(
 
       <div class="wx-section">
         <div class="wx-row">
-          <label for="wx-wind-dir"><b>Směr větru</b></label>
-          <span id="wx-wind-dir-label" class="wx-val">${String(Math.round(initialWeather.windFromDeg)).padStart(3, '0')}°</span>
-        </div>
-        <input id="wx-wind-dir" type="range" min="0" max="355" step="5" value="${Math.round(initialWeather.windFromDeg)}" />
-        <div class="wx-chips">
-          <button class="bar-btn" data-wdir="245" title="Protivítr pro RWY 24">245°</button>
-          <button class="bar-btn" data-wdir="335" title="Boční zprava pro RWY 24">335°</button>
-          <button class="bar-btn" data-wdir="155" title="Boční zleva pro RWY 24">155°</button>
-          <button class="bar-btn" data-wdir="65" title="Zadní pro RWY 24">065°</button>
-        </div>
-      </div>
-
-      <div class="wx-section">
-        <div class="wx-row">
-          <label for="wx-time"><b>Čas</b></label>
+          <label for="wx-time"><b>Denní doba</b></label>
           <span id="wx-time-label" class="wx-val">${formatTime(initialWeather.timeHours)}</span>
         </div>
         <input id="wx-time" type="range" min="0" max="23.9" step="0.1" value="${initialWeather.timeHours.toFixed(1)}" />
         <div class="wx-chips">
-          <button class="bar-btn" data-time="6.25" title="Úsvit">06:15</button>
-          <button class="bar-btn" data-time="13.5" title="Poledne">13:30</button>
-          <button class="bar-btn" data-time="19.3" title="Západ slunce">19:18</button>
-          <button class="bar-btn" data-time="22.5" title="Noc">22:30</button>
-          <span style="flex:1"></span>
-          <button class="bar-btn" data-tscale="0" title="Zastavit čas">0×</button>
-          <button class="bar-btn active" data-tscale="1" title="Reálný čas">1×</button>
-          <button class="bar-btn" data-tscale="60" title="60× zrychlení">60×</button>
-          <button class="bar-btn" data-tscale="300" title="300× zrychlení">300×</button>
+          <button class="bar-btn" data-time="6.2">Úsvit</button>
+          <button class="bar-btn" data-time="13.0">Poledne</button>
+          <button class="bar-btn" data-time="19.4">Západ</button>
+          <button class="bar-btn" data-time="22.5">Noc</button>
         </div>
       </div>
     </div>
   `;
   document.body.appendChild(weatherModal);
 
-  const selAircraft = container.querySelector('#sel-aircraft') as HTMLSelectElement;
-  for (const a of aircraftList) {
+  const selTrain = container.querySelector('#sel-train') as HTMLSelectElement;
+  for (const t of trainList) {
     const opt = document.createElement('option');
-    opt.value = a.id;
-    opt.textContent = a.name;
-    selAircraft.appendChild(opt);
+    opt.value = t.id;
+    opt.textContent = t.name;
+    selTrain.appendChild(opt);
   }
-  selAircraft.addEventListener('change', () => {
-    selAircraft.blur();
-    callbacks.onAircraftChange(selAircraft.value);
+  selTrain.addEventListener('change', () => {
+    selTrain.blur();
+    callbacks.onTrainChange(selTrain.value);
   });
 
-  const selPreset = container.querySelector('#sel-preset') as HTMLSelectElement;
-  for (const p of presets) {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.label;
-    selPreset.appendChild(opt);
-  }
-  selPreset.addEventListener('change', () => {
-    selPreset.blur();
-    callbacks.onPresetChange(selPreset.value);
-  });
-
-  const selIls = container.querySelector('#sel-ils') as HTMLSelectElement;
-  const offOpt = document.createElement('option');
-  offOpt.value = '';
-  offOpt.textContent = 'ILS vyp.';
-  selIls.appendChild(offOpt);
-  for (const s of ilsStations) {
+  const selService = container.querySelector('#sel-service') as HTMLSelectElement;
+  for (const s of services) {
     const opt = document.createElement('option');
     opt.value = s.id;
     opt.textContent = s.label;
-    selIls.appendChild(opt);
+    selService.appendChild(opt);
   }
-  selIls.addEventListener('change', () => {
-    selIls.blur();
-    callbacks.onIlsChange(selIls.value || null);
+  selService.addEventListener('change', () => {
+    selService.blur();
+    callbacks.onServiceChange(selService.value);
+  });
+
+  const btnCam = container.querySelector('#btn-cam') as HTMLButtonElement;
+  const btnCamTxt = container.querySelector('#btn-cam-txt') as HTMLElement;
+  btnCam.addEventListener('click', () => {
+    btnCam.blur();
+    callbacks.onCameraCycle();
   });
 
   const btnNav = container.querySelector('#btn-nav') as HTMLButtonElement;
@@ -275,180 +218,19 @@ export function buildTopBar(
     callbacks.onNavMapToggle();
   });
 
-  const btnWeather = container.querySelector('#btn-weather') as HTMLButtonElement;
-  const btnWeatherTxt = container.querySelector('#btn-weather-txt') as HTMLElement;
-  const btnWeatherClose = weatherModal.querySelector('#btn-weather-close') as HTMLButtonElement;
-  const btnLiveMetar = weatherModal.querySelector('#btn-live-metar') as HTMLButtonElement;
-  const wxLiveStatus = weatherModal.querySelector('#wx-live-status') as HTMLElement;
-  const wxMetarRaw = weatherModal.querySelector('#wx-metar-raw') as HTMLElement;
-  const wxLevelInput = weatherModal.querySelector('#wx-level') as HTMLInputElement;
-  const wxLevelLabel = weatherModal.querySelector('#wx-level-label') as HTMLElement;
-  const wxSummary = weatherModal.querySelector('#wx-summary') as HTMLElement;
-  const wxWindDirInput = weatherModal.querySelector('#wx-wind-dir') as HTMLInputElement;
-  const wxWindDirLabel = weatherModal.querySelector('#wx-wind-dir-label') as HTMLElement;
-  const wxTimeInput = weatherModal.querySelector('#wx-time') as HTMLInputElement;
-  const wxTimeLabel = weatherModal.querySelector('#wx-time-label') as HTMLElement;
-  const wxVisInput = weatherModal.querySelector('#wx-vis') as HTMLInputElement;
-  const wxVisLabel = weatherModal.querySelector('#wx-vis-label') as HTMLElement;
-  const wxPerfStatus = weatherModal.querySelector('#wx-perf-status') as HTMLElement;
-
-  const refreshWxSummary = (level: number, metar: ParsedMetar | null = null) => {
-    if (metar) {
-      wxLevelLabel.textContent = `METAR ${metar.icao}`;
-      const visKm = (metar.visibilityM / 1000).toFixed(metar.visibilityM < 10000 ? 1 : 0);
-      const gustTxt = metar.windGustKt > 0 ? `G${metar.windSpeedKt + metar.windGustKt}` : '';
-      const dirTxt = metar.windVariable ? 'VRB' : `${String(metar.windFromDeg).padStart(3, '0')}°`;
-      const tempTxt = metar.tempC !== null ? ` · ${metar.tempC}°C` : '';
-      wxSummary.textContent = `${dirTxt}/${metar.windSpeedKt}${gustTxt} kt · ${visKm} km · ${metar.cloudCoverText} · QNH ${metar.qnhHpa}${tempTxt}`;
-      wxLiveStatus.textContent = `LIVE (${metar.source})`;
-      wxMetarRaw.textContent = metar.raw;
-      wxMetarRaw.classList.remove('hidden');
-      btnLiveMetar.classList.add('active');
-      return;
-    }
-    const p = WEATHER_PRESETS[level] ?? WEATHER_PRESETS[0];
-    wxLevelLabel.textContent = p.name;
-    const visM = level === 0 ? Number(wxVisInput.value) * 1000 : Math.min(p.visibilityM, Number(wxVisInput.value) * 1000);
-    const visKm = (visM / 1000).toFixed(visM < 5000 ? 1 : 0);
-    const gustTxt = p.gustKt > 0 ? ` G${p.baseWindKt + p.gustKt}` : '';
-    wxSummary.textContent = `${p.baseWindKt}${gustTxt} kt · ${visKm} km · mraky ${Math.round(p.cloudBaseM * 3.28084)} ft`;
-    wxLiveStatus.textContent = 'Ruční';
-    wxMetarRaw.classList.add('hidden');
-    btnLiveMetar.classList.remove('active');
-  };
-  refreshWxSummary(initialWeather.level, initialWeather.liveMetar);
-
-  const closeWeather = () => weatherModal.classList.add('hidden');
-  btnWeather.addEventListener('click', () => {
-    weatherModal.classList.toggle('hidden');
-    btnWeather.blur();
-  });
-  btnWeatherClose.addEventListener('click', closeWeather);
-  weatherModal.addEventListener('click', (e) => {
-    if (e.target === weatherModal) closeWeather();
-  });
-
-  const tscaleBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-tscale]');
-  const bldgBtns = weatherModal.querySelectorAll<HTMLButtonElement>('[data-bldg]');
-
-  btnLiveMetar.addEventListener('click', async () => {
-    btnLiveMetar.disabled = true;
-    wxLiveStatus.textContent = 'Načítám…';
-    try {
-      const metar = await callbacks.onLoadLiveMetar();
-      wxLevelInput.value = String(metar.estimatedLevel);
-      wxWindDirInput.value = String(Math.round(metar.windFromDeg / 5) * 5);
-      wxWindDirLabel.textContent = `${String(metar.windFromDeg).padStart(3, '0')}°`;
-      tscaleBtns.forEach((x) => x.classList.toggle('active', x.dataset.tscale === '1'));
-      refreshWxSummary(metar.estimatedLevel, metar);
-    } catch (err) {
-      wxLiveStatus.textContent = `Chyba (${String(err).slice(0, 24)})`;
-    } finally {
-      btnLiveMetar.disabled = false;
-      btnLiveMetar.blur();
-    }
-  });
-
-  wxLevelInput.addEventListener('input', () => {
-    const lvl = Number(wxLevelInput.value);
-    refreshWxSummary(lvl, null);
-    callbacks.onWeatherChange({ level: lvl });
-  });
-  weatherModal.querySelectorAll<HTMLButtonElement>('[data-wx]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const lvl = Number(b.dataset.wx);
-      wxLevelInput.value = String(lvl);
-      refreshWxSummary(lvl, null);
-      callbacks.onWeatherChange({ level: lvl });
-    });
-  });
-
-  const applyVisKm = (km: number) => {
-    wxVisInput.value = String(km);
-    wxVisLabel.textContent = `${km} km`;
-    callbacks.onWeatherChange({ maxVisibilityKm: km });
-    refreshWxSummary(Number(wxLevelInput.value), null);
-  };
-  wxVisInput.addEventListener('input', () => applyVisKm(Number(wxVisInput.value)));
-  weatherModal.querySelectorAll<HTMLButtonElement>('[data-vis]').forEach((b) => {
-    b.addEventListener('click', () => applyVisKm(Number(b.dataset.vis)));
-  });
-
-  bldgBtns.forEach((b) => {
-    b.addEventListener('click', () => {
-      const mode = b.dataset.bldg as BuildingMode;
-      bldgBtns.forEach((x) => x.classList.toggle('active', x === b));
-      callbacks.onBuildingModeChange(mode);
-    });
-  });
-
-  wxWindDirInput.addEventListener('input', () => {
-    const deg = Number(wxWindDirInput.value);
-    wxWindDirLabel.textContent = `${String(deg).padStart(3, '0')}°`;
-    callbacks.onWeatherChange({ windFromDeg: deg });
-  });
-  weatherModal.querySelectorAll<HTMLButtonElement>('[data-wdir]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const deg = Number(b.dataset.wdir);
-      wxWindDirInput.value = String(deg);
-      wxWindDirLabel.textContent = `${String(deg).padStart(3, '0')}°`;
-      callbacks.onWeatherChange({ windFromDeg: deg });
-    });
-  });
-
-  wxTimeInput.addEventListener('input', () => {
-    const hr = Number(wxTimeInput.value);
-    wxTimeLabel.textContent = formatTime(hr);
-    callbacks.onWeatherChange({ timeHours: hr });
-  });
-  weatherModal.querySelectorAll<HTMLButtonElement>('[data-time]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const hr = Number(b.dataset.time);
-      wxTimeInput.value = hr.toFixed(1);
-      wxTimeLabel.textContent = formatTime(hr);
-      callbacks.onWeatherChange({ timeHours: hr });
-    });
-  });
-
-  tscaleBtns.forEach((b) => {
-    b.addEventListener('click', () => {
-      const ts = Number(b.dataset.tscale);
-      tscaleBtns.forEach((x) => x.classList.toggle('active', x === b));
-      callbacks.onWeatherChange({ timeScale: ts });
-    });
-  });
-
   const btnMobile = container.querySelector('#btn-mobile') as HTMLButtonElement;
   btnMobile.addEventListener('click', () => {
+    btnMobile.blur();
     const on = callbacks.onMobileToggle();
     btnMobile.classList.toggle('active', on);
-    btnMobile.blur();
-  });
-
-  const btnHud = container.querySelector('#btn-hud') as HTMLButtonElement;
-  let hudOn = true;
-  btnHud.addEventListener('click', () => {
-    hudOn = !hudOn;
-    btnHud.classList.toggle('active', hudOn);
-    btnHud.blur();
-    callbacks.onHudToggle(hudOn);
-  });
-
-  const btnAutoYaw = container.querySelector('#btn-autoyaw') as HTMLButtonElement;
-  let autoYawOn = true;
-  btnAutoYaw.addEventListener('click', () => {
-    autoYawOn = !autoYawOn;
-    btnAutoYaw.classList.toggle('active', autoYawOn);
-    btnAutoYaw.blur();
-    callbacks.onAutoYawToggle(autoYawOn);
   });
 
   const btnAudio = container.querySelector('#btn-audio') as HTMLButtonElement;
   btnAudio.addEventListener('click', () => {
-    const on = callbacks.onAudioToggle();
-    btnAudio.classList.toggle('active', on);
-    btnAudio.innerHTML = on ? ICO_VOL_ON : ICO_VOL_OFF;
     btnAudio.blur();
+    const on = callbacks.onAudioToggle();
+    btnAudio.innerHTML = on ? ICO_VOL_ON : ICO_VOL_OFF;
+    btnAudio.classList.toggle('active', on);
   });
 
   const btnReset = container.querySelector('#btn-reset') as HTMLButtonElement;
@@ -458,28 +240,95 @@ export function buildTopBar(
   });
 
   const btnHelp = container.querySelector('#btn-help') as HTMLButtonElement;
-  const btnHelpClose = helpModal.querySelector('#btn-help-close') as HTMLButtonElement;
-  const closeHelp = () => helpModal.classList.add('hidden');
   btnHelp.addEventListener('click', () => {
-    helpModal.classList.toggle('hidden');
     btnHelp.blur();
+    weatherModal.classList.add('hidden');
+    helpModal.classList.toggle('hidden');
   });
-  btnHelpClose.addEventListener('click', closeHelp);
+  helpModal.querySelector('#btn-help-close')?.addEventListener('click', () => helpModal.classList.add('hidden'));
   helpModal.addEventListener('click', (e) => {
-    if (e.target === helpModal) closeHelp();
+    if (e.target === helpModal) helpModal.classList.add('hidden');
+  });
+
+  const btnWeather = container.querySelector('#btn-weather') as HTMLButtonElement;
+  const btnWeatherTxt = container.querySelector('#btn-weather-txt') as HTMLElement;
+  btnWeather.addEventListener('click', () => {
+    btnWeather.blur();
+    helpModal.classList.add('hidden');
+    weatherModal.classList.toggle('hidden');
+  });
+  weatherModal.querySelector('#btn-weather-close')?.addEventListener('click', () => weatherModal.classList.add('hidden'));
+  weatherModal.addEventListener('click', (e) => {
+    if (e.target === weatherModal) weatherModal.classList.add('hidden');
   });
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Escape') {
-      if (!helpModal.classList.contains('hidden')) closeHelp();
-      if (!weatherModal.classList.contains('hidden')) closeWeather();
+      helpModal.classList.add('hidden');
+      weatherModal.classList.add('hidden');
+    }
+  });
+
+  const wxLevelInput = weatherModal.querySelector('#wx-level') as HTMLInputElement;
+  const wxLevelLabel = weatherModal.querySelector('#wx-level-label') as HTMLElement;
+  const wxVisInput = weatherModal.querySelector('#wx-vis') as HTMLInputElement;
+  const wxVisLabel = weatherModal.querySelector('#wx-vis-label') as HTMLElement;
+  const wxTimeInput = weatherModal.querySelector('#wx-time') as HTMLInputElement;
+  const wxTimeLabel = weatherModal.querySelector('#wx-time-label') as HTMLElement;
+  const wxPerfStatus = weatherModal.querySelector('#wx-perf-status') as HTMLElement;
+  const btnLiveMetar = weatherModal.querySelector('#btn-live-metar') as HTMLButtonElement;
+  const wxLiveStatus = weatherModal.querySelector('#wx-live-status') as HTMLElement;
+  const wxMetarRaw = weatherModal.querySelector('#wx-metar-raw') as HTMLElement;
+
+  wxLevelInput.addEventListener('input', () => {
+    callbacks.onWeatherChange({ level: Number(wxLevelInput.value) });
+  });
+  wxVisInput.addEventListener('input', () => {
+    callbacks.onWeatherChange({ maxVisibilityKm: Number(wxVisInput.value) });
+  });
+  wxTimeInput.addEventListener('input', () => {
+    callbacks.onWeatherChange({ timeHours: Number(wxTimeInput.value) });
+  });
+
+  weatherModal.querySelectorAll('[data-wx]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const lvl = Number((b as HTMLElement).dataset.wx);
+      wxLevelInput.value = String(lvl);
+      callbacks.onWeatherChange({ level: lvl });
+    });
+  });
+  weatherModal.querySelectorAll('[data-time]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const t = Number((b as HTMLElement).dataset.time);
+      wxTimeInput.value = t.toFixed(1);
+      callbacks.onWeatherChange({ timeHours: t });
+    });
+  });
+  const bldgBtns = [...weatherModal.querySelectorAll('[data-bldg]')] as HTMLButtonElement[];
+  bldgBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const mode = (b.dataset.bldg as BuildingMode) || 'auto';
+      bldgBtns.forEach((x) => x.classList.toggle('active', x === b));
+      callbacks.onBuildingModeChange(mode);
+    });
+  });
+
+  btnLiveMetar.addEventListener('click', async () => {
+    btnLiveMetar.disabled = true;
+    wxLiveStatus.textContent = 'Načítám…';
+    try {
+      const metar = await callbacks.onLoadLiveMetar();
+      wxLiveStatus.textContent = `Živě (${metar.icao})`;
+      wxMetarRaw.textContent = metar.raw;
+      wxMetarRaw.classList.remove('hidden');
+    } catch {
+      wxLiveStatus.textContent = 'Nedostupné';
+    } finally {
+      btnLiveMetar.disabled = false;
     }
   });
 
   return {
-    setIlsValue(id: string | null) {
-      selIls.value = id ?? '';
-    },
     setPauseBanner(paused: boolean) {
       pauseBanner.classList.toggle('hidden', !paused);
     },
@@ -488,30 +337,22 @@ export function buildTopBar(
     },
     setMobileActive(on: boolean) {
       btnMobile.classList.toggle('active', on);
-      if (on) {
-        autoYawOn = true;
-        btnAutoYaw.classList.add('active');
-      }
     },
     setAudioActive(on: boolean) {
-      btnAudio.classList.toggle('active', on);
       btnAudio.innerHTML = on ? ICO_VOL_ON : ICO_VOL_OFF;
+      btnAudio.classList.toggle('active', on);
+    },
+    setCameraLabel(mode: CameraMode) {
+      btnCamTxt.textContent = mode === 'cab' ? 'Kabina' : mode === 'orbit' ? 'Venkovní' : 'Trať';
     },
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
-      const prefix = state.liveMetar ? 'LIVE' : String(state.level);
-      btnWeatherTxt.textContent = `${prefix} · ${formatTime(state.timeHours)}`;
-      btnWeather.classList.toggle('active', Boolean(state.liveMetar));
-      btnWeather.title = state.liveMetar
-        ? `Počasí LIVE (${state.liveMetar.icao}) · ${formatTime(state.timeHours)}`
-        : `Počasí ${state.level}/9 · dohled ${state.maxVisibilityKm} km · ${formatTime(state.timeHours)}`;
-      if (!weatherModal.classList.contains('hidden')) {
-        if (document.activeElement !== wxTimeInput) {
-          wxTimeInput.value = state.timeHours.toFixed(1);
-          wxTimeLabel.textContent = formatTime(state.timeHours);
-        }
-        if (perf) {
-          wxPerfStatus.textContent = `${perf.fps} FPS · ${perf.activeBuildings.toLocaleString('cs-CZ')} / ${perf.totalBuildings.toLocaleString('cs-CZ')} budov (dosah ${perf.buildingRadiusKm} km)`;
-        }
+      const preset = WEATHER_PRESETS[state.level] ?? WEATHER_PRESETS[0];
+      btnWeatherTxt.textContent = `${state.level} · ${formatTime(state.timeHours)}`;
+      wxLevelLabel.textContent = preset.name;
+      wxVisLabel.textContent = `${state.maxVisibilityKm} km`;
+      wxTimeLabel.textContent = formatTime(state.timeHours);
+      if (perf) {
+        wxPerfStatus.textContent = `${perf.fps} FPS • 3D budovy: ${perf.activeBuildings.toLocaleString('cs-CZ')} / ${perf.totalBuildings.toLocaleString('cs-CZ')}`;
       }
     },
   };

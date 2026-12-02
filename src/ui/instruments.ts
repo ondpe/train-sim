@@ -1,5 +1,6 @@
-import type { AircraftSpec } from '../aircraft/types';
-import type { AircraftTelemetry, ControlInputs } from '../physics/fdm';
+import type { TrainControlInputs, TrainTelemetry } from '../physics/trainPhysics';
+import { formatClockHM, formatClockSec, type TimetableSnapshot } from '../rail/timetable';
+import type { TrainSpec } from '../trains/types';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -28,41 +29,70 @@ function arcPath(cx: number, cy: number, r: number, startDeg: number, endDeg: nu
   return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
 }
 
-export class InstrumentPanel {
+export interface DeskActionCallbacks {
+  onToggleDoors: () => void;
+  onTogglePantograph: () => void;
+  onToggleArr: () => void;
+  onCycleHeadlights: () => void;
+  onToggleEmergencyBrake: () => void;
+  onSkipWait: () => void;
+}
+
+/**
+ * Pure SVG Train Driver's Desk (Pult strojvedoucího Škoda RegioPanter) + Timetable Panel:
+ * - Tachometer (0–160 km/h) with live line speed limit marker & ARR target bug
+ * - Traction / Brake effort gauge (kN)
+ * - Brake pipe (HP) & Brake cylinder (BV) dual-needle manometer (bar)
+ * - Cab Signal Repeater (Návěstní opakovač) + Line Voltage (kV) + Grade (‰)
+ * - Interactive status badges & Timetable Card (Jízdní řád)
+ */
+export class TrainInstrumentPanel {
   private readonly container: HTMLElement;
-  private spec: AircraftSpec;
+  private readonly timetableEl: HTMLElement;
+  private readonly callbacks: DeskActionCallbacks;
+  private spec: TrainSpec;
 
-  private asiNeedle!: SVGLineElement;
-  private asiText!: SVGTextElement;
-  private tcPlane!: SVGGElement;
-  private slipBall!: SVGCircleElement;
-  private altShort!: SVGLineElement;
-  private altLong!: SVGLineElement;
-  private altText!: SVGTextElement;
-  private altQnhText!: SVGTextElement;
-  private hdgCard!: SVGGElement;
-  private hdgText!: SVGTextElement;
-  private vsiNeedle!: SVGLineElement;
+  private spdNeedle!: SVGLineElement;
+  private spdLimitMarker!: SVGLineElement;
+  private spdArrBug!: SVGCircleElement;
+  private spdText!: SVGTextElement;
+  private spdLimitText!: SVGTextElement;
+
+  private effNeedle!: SVGLineElement;
+  private effText!: SVGTextElement;
+  private effModeText!: SVGTextElement;
+
+  private bpNeedle!: SVGLineElement;
+  private bcNeedle!: SVGLineElement;
+  private bpText!: SVGTextElement;
+
+  private sigLampG!: SVGCircleElement;
+  private sigLampY!: SVGCircleElement;
+  private sigLampR!: SVGCircleElement;
+  private sigDistText!: SVGTextElement;
+  private sigVoltText!: SVGTextElement;
+  private sigGradeText!: SVGTextElement;
+
   private statusEl!: HTMLElement;
-  private currentQnhHpa = 1013;
-  private lastStatusHtml = '';
+  private lastStatusSig = '';
+  private lastTimetableHtml = '';
 
-  constructor(container: HTMLElement, spec: AircraftSpec) {
+  constructor(
+    container: HTMLElement,
+    timetableEl: HTMLElement,
+    spec: TrainSpec,
+    callbacks: DeskActionCallbacks,
+  ) {
     this.container = container;
+    this.timetableEl = timetableEl;
     this.spec = spec;
+    this.callbacks = callbacks;
     this.render();
   }
 
-  setAircraft(spec: AircraftSpec): void {
+  setTrain(spec: TrainSpec): void {
     this.spec = spec;
     this.render();
-  }
-
-  setQnh(hpa: number): void {
-    this.currentQnhHpa = Math.round(hpa);
-    if (this.altQnhText) {
-      this.altQnhText.textContent = String(this.currentQnhHpa);
-    }
   }
 
   private render(): void {
@@ -75,11 +105,10 @@ export class InstrumentPanel {
 
     const row = document.createElement('div');
     row.className = 'dial-row';
-    row.appendChild(this.buildAsi());
-    row.appendChild(this.buildTurnSlip());
-    row.appendChild(this.buildAltimeter());
-    row.appendChild(this.buildHeading());
-    row.appendChild(this.buildVsi());
+    row.appendChild(this.buildSpeedometer());
+    row.appendChild(this.buildEffortDial());
+    row.appendChild(this.buildBrakeManometer());
+    row.appendChild(this.buildSignalRepeater());
     this.container.appendChild(row);
   }
 
@@ -88,248 +117,334 @@ export class InstrumentPanel {
     svg.appendChild(el('circle', { cx: 60, cy: 60, r: 57, fill: '#11161d', stroke: '#3a4654', 'stroke-width': 3 }));
     svg.appendChild(el('circle', { cx: 60, cy: 60, r: 53, fill: '#0b0f14', stroke: '#232c37', 'stroke-width': 1 }));
     svg.appendChild(
-      el('text', { x: 60, y: 24, fill: '#8ba0b5', 'font-size': 7, 'text-anchor': 'middle', 'font-weight': '600' }, title),
+      el('text', { x: 60, y: 23, fill: '#8ba0b5', 'font-size': 6.6, 'text-anchor': 'middle', 'font-weight': '700' }, title),
     );
     const g = el('g', {});
     svg.appendChild(g);
     return { svg, g };
   }
 
-  private buildAsi(): SVGSVGElement {
-    const { svg, g } = this.createDialShell('AIRSPEED KT');
-    const s = this.spec.speedsKt;
-    const toDeg = (kt: number): number => (Math.max(0, Math.min(s.maxDial, kt)) / s.maxDial) * 320 + 20;
-
-    // Color speed arcs (white flap, green normal, yellow caution, red Vne)
-    g.appendChild(el('path', { d: arcPath(60, 60, 44, toDeg(s.vs0), toDeg(s.vfe)), fill: 'none', stroke: '#dce6f2', 'stroke-width': 4 }));
-    g.appendChild(el('path', { d: arcPath(60, 60, 48, toDeg(s.vs1), toDeg(s.vno)), fill: 'none', stroke: '#2ec26b', 'stroke-width': 4 }));
-    g.appendChild(el('path', { d: arcPath(60, 60, 48, toDeg(s.vno), toDeg(s.vne)), fill: 'none', stroke: '#f0b83a', 'stroke-width': 4 }));
-    const [rx1, ry1] = polar(60, 60, 40, toDeg(s.vne));
-    const [rx2, ry2] = polar(60, 60, 51, toDeg(s.vne));
-    g.appendChild(el('line', { x1: rx1, y1: ry1, x2: rx2, y2: ry2, stroke: '#ff3b3b', 'stroke-width': 3 }));
-
-    const majorStep = s.maxDial >= 320 ? 40 : 20;
-    const minorStep = s.maxDial >= 320 ? 20 : 10;
-    for (let kt = minorStep; kt <= s.maxDial; kt += minorStep) {
-      const deg = toDeg(kt);
-      const major = kt % majorStep === 0;
-      const [x1, y1] = polar(60, 60, major ? 40 : 44, deg);
-      const [x2, y2] = polar(60, 60, 50, deg);
-      g.appendChild(el('line', { x1, y1, x2, y2, stroke: '#e2ebf5', 'stroke-width': major ? 1.5 : 0.8 }));
-      if (major) {
-        const [tx, ty] = polar(60, 60, 32, deg);
-        g.appendChild(
-          el('text', { x: tx, y: ty + 3, fill: '#d8e3ee', 'font-size': 8.2, 'text-anchor': 'middle' }, String(kt)),
-        );
-      }
-    }
-
-    this.asiText = el('text', { x: 60, y: 86, fill: '#6df5a0', 'font-size': 11, 'text-anchor': 'middle', 'font-family': 'monospace' }, '0');
-    g.appendChild(this.asiText);
-    this.asiNeedle = el('line', { x1: 60, y1: 66, x2: 60, y2: 18, stroke: '#ffffff', 'stroke-width': 2.3, 'stroke-linecap': 'round' });
-    g.appendChild(this.asiNeedle);
-    g.appendChild(el('circle', { cx: 60, cy: 60, r: 4.5, fill: '#475569', stroke: '#cbd5e1', 'stroke-width': 1 }));
-    return svg;
+  private speedToDeg(kmh: number): number {
+    const maxSpd = Math.max(160, this.spec.maxSpeedKmh);
+    // 220 deg (bottom-left) clockwise to 500 deg (bottom-right) -> 280 deg sweep
+    return 220 + (Math.max(0, Math.min(maxSpd, kmh)) / maxSpd) * 280;
   }
 
-  private buildTurnSlip(): SVGSVGElement {
-    const { svg, g } = this.createDialShell('TURN & SLIP');
+  private buildSpeedometer(): SVGSVGElement {
+    const { svg, g } = this.createDialShell('RYCHLOST KM/H');
+    const maxSpd = Math.max(160, this.spec.maxSpeedKmh);
 
-    // Standard-rate turn ticks (L / R)
-    for (const ang of [-20, 0, 20]) {
-      const [lx1, ly1] = polar(60, 52, 34, 270 + ang);
-      const [lx2, ly2] = polar(60, 52, 42, 270 + ang);
-      const [rx1, ry1] = polar(60, 52, 34, 90 - ang);
-      const [rx2, ry2] = polar(60, 52, 42, 90 - ang);
-      g.appendChild(el('line', { x1: lx1, y1: ly1, x2: lx2, y2: ly2, stroke: '#cbd5e1', 'stroke-width': 1.8 }));
-      g.appendChild(el('line', { x1: rx1, y1: ry1, x2: rx2, y2: ry2, stroke: '#cbd5e1', 'stroke-width': 1.8 }));
-    }
-    g.appendChild(el('text', { x: 20, y: 74, fill: '#94a3b8', 'font-size': 8, 'font-weight': '700' }, 'L'));
-    g.appendChild(el('text', { x: 95, y: 74, fill: '#94a3b8', 'font-size': 8, 'font-weight': '700' }, 'R'));
-
-    // Rotating miniature airplane (rate of turn)
-    this.tcPlane = el('g', { transform: 'rotate(0 60 52)' });
-    this.tcPlane.appendChild(el('line', { x1: 28, y1: 52, x2: 92, y2: 52, stroke: '#f8fafc', 'stroke-width': 2.6, 'stroke-linecap': 'round' }));
-    this.tcPlane.appendChild(el('line', { x1: 60, y1: 42, x2: 60, y2: 56, stroke: '#f8fafc', 'stroke-width': 2.6, 'stroke-linecap': 'round' }));
-    this.tcPlane.appendChild(el('line', { x1: 52, y1: 44, x2: 68, y2: 44, stroke: '#f8fafc', 'stroke-width': 2, 'stroke-linecap': 'round' }));
-    this.tcPlane.appendChild(el('circle', { cx: 60, cy: 52, r: 4, fill: '#f8fafc' }));
-    g.appendChild(this.tcPlane);
-
-    // Curved glass inclinometer tube (Příčný sklonoměr / kulička)
     g.appendChild(
       el('path', {
-        d: 'M 28 84 Q 60 95 92 84 L 92 94 Q 60 105 28 94 Z',
-        fill: '#d9e5d6',
-        stroke: '#475569',
-        'stroke-width': 1.5,
+        d: arcPath(60, 60, 46, 220, 500),
+        fill: 'none',
+        stroke: '#1e293b',
+        'stroke-width': 4,
       }),
     );
-    this.slipBall = el('circle', { cx: 60, cy: 92, r: 5.2, fill: '#0f172a', stroke: '#334155', 'stroke-width': 0.8 });
-    g.appendChild(this.slipBall);
-    // Center cage wires
-    g.appendChild(el('line', { x1: 53.5, y1: 86, x2: 53.5, y2: 98, stroke: '#0f172a', 'stroke-width': 1.5 }));
-    g.appendChild(el('line', { x1: 66.5, y1: 86, x2: 66.5, y2: 98, stroke: '#0f172a', 'stroke-width': 1.5 }));
 
-    return svg;
-  }
-
-  private buildAltimeter(): SVGSVGElement {
-    const { svg, g } = this.createDialShell('ALT FT');
-    for (let i = 0; i < 50; i++) {
-      const deg = (i / 50) * 360;
-      const major = i % 5 === 0;
-      const [x1, y1] = polar(60, 60, major ? 40 : 45, deg);
+    for (let v = 0; v <= maxSpd; v += 10) {
+      const deg = this.speedToDeg(v);
+      const major = v % 20 === 0;
+      const [x1, y1] = polar(60, 60, major ? 40 : 44, deg);
       const [x2, y2] = polar(60, 60, 50, deg);
-      g.appendChild(el('line', { x1, y1, x2, y2, stroke: '#e2ebf5', 'stroke-width': major ? 1.6 : 0.8 }));
+      g.appendChild(el('line', { x1, y1, x2, y2, stroke: '#dce6f2', 'stroke-width': major ? 1.5 : 0.8 }));
       if (major) {
         const [tx, ty] = polar(60, 60, 32, deg);
-        g.appendChild(el('text', { x: tx, y: ty + 3, fill: '#e2ebf5', 'font-size': 9.5, 'text-anchor': 'middle' }, String(i / 5)));
+        g.appendChild(
+          el('text', { x: tx, y: ty + 2.8, fill: '#d8e3ee', 'font-size': 7.5, 'text-anchor': 'middle' }, String(v)),
+        );
       }
     }
-    // Kollsman QNH box
-    g.appendChild(el('rect', { x: 75, y: 54, width: 25, height: 12, rx: 2, fill: '#1e293b', stroke: '#475569', 'stroke-width': 0.8 }));
-    this.altQnhText = el(
+
+    // Dynamic line speed limit marker (red tick)
+    this.spdLimitMarker = el('line', {
+      x1: 60,
+      y1: 11,
+      x2: 60,
+      y2: 20,
+      stroke: '#facc15',
+      'stroke-width': 3.2,
+      'stroke-linecap': 'round',
+    });
+    g.appendChild(this.spdLimitMarker);
+
+    // Dynamic ARR cruise target bug (cyan dot)
+    this.spdArrBug = el('circle', { cx: 60, cy: 13, r: 3.3, fill: '#38bdf8', opacity: 0 });
+    g.appendChild(this.spdArrBug);
+
+    this.spdText = el(
       'text',
-      { x: 87.5, y: 63, fill: '#cbd5e1', 'font-size': 7, 'text-anchor': 'middle', 'font-family': 'monospace' },
-      String(this.currentQnhHpa),
+      { x: 60, y: 86, fill: '#6df5a0', 'font-size': 14, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' },
+      '0',
     );
-    g.appendChild(this.altQnhText);
+    this.spdLimitText = el(
+      'text',
+      { x: 60, y: 98, fill: '#facc15', 'font-size': 7.5, 'text-anchor': 'middle', 'font-family': 'monospace' },
+      'MAX 120',
+    );
+    g.append(this.spdText, this.spdLimitText);
 
-    this.altText = el('text', { x: 60, y: 84, fill: '#6df5a0', 'font-size': 10, 'text-anchor': 'middle', 'font-family': 'monospace' }, '0');
-    g.appendChild(this.altText);
-
-    this.altShort = el('line', { x1: 60, y1: 65, x2: 60, y2: 33, stroke: '#cbd5e1', 'stroke-width': 4, 'stroke-linecap': 'round' });
-    this.altLong = el('line', { x1: 60, y1: 68, x2: 60, y2: 16, stroke: '#ffffff', 'stroke-width': 2.1, 'stroke-linecap': 'round' });
-    g.appendChild(this.altShort);
-    g.appendChild(this.altLong);
+    this.spdNeedle = el('line', {
+      x1: 60,
+      y1: 66,
+      x2: 60,
+      y2: 18,
+      stroke: '#ffffff',
+      'stroke-width': 2.4,
+      'stroke-linecap': 'round',
+    });
+    g.appendChild(this.spdNeedle);
     g.appendChild(el('circle', { cx: 60, cy: 60, r: 4.5, fill: '#475569', stroke: '#cbd5e1', 'stroke-width': 1 }));
     return svg;
   }
 
-  private buildHeading(): SVGSVGElement {
-    const { svg, g } = this.createDialShell('HDG');
-    this.hdgCard = el('g', { transform: 'rotate(0 60 60)' });
-    const labels: Record<number, string> = {
-      0: 'N', 30: '3', 60: '6', 90: 'E', 120: '12', 150: '15',
-      180: 'S', 210: '21', 240: '24', 270: 'W', 300: '30', 330: '33',
-    };
-    for (let deg = 0; deg < 360; deg += 10) {
-      const major = deg % 30 === 0;
-      const [x1, y1] = polar(60, 60, major ? 41 : 45, deg);
-      const [x2, y2] = polar(60, 60, 50, deg);
-      this.hdgCard.appendChild(el('line', { x1, y1, x2, y2, stroke: '#e2ebf5', 'stroke-width': major ? 1.5 : 0.8 }));
-      if (labels[deg]) {
-        const [tx, ty] = polar(60, 60, 32, deg);
-        const isCard = ['N', 'E', 'S', 'W'].includes(labels[deg]);
-        this.hdgCard.appendChild(
-          el(
-            'text',
-            {
-              x: tx,
-              y: ty + 3,
-              fill: isCard ? '#f59e0b' : '#d8e3ee',
-              'font-size': isCard ? 9.5 : 8,
-              'font-weight': isCard ? '700' : '400',
-              'text-anchor': 'middle',
-            },
-            labels[deg],
-          ),
-        );
-      }
+  private buildEffortDial(): SVGSVGElement {
+    const { svg, g } = this.createDialShell('TAH / BRZDA');
+    // Left amber/red brake arc (-115..0 deg), Right green/cyan traction arc (0..+115 deg)
+    g.appendChild(el('path', { d: arcPath(60, 60, 45, 245, 360), fill: 'none', stroke: '#ef4444', 'stroke-width': 4 }));
+    g.appendChild(el('path', { d: arcPath(60, 60, 45, 0, 115), fill: 'none', stroke: '#22c55e', 'stroke-width': 4 }));
+
+    for (let p = -100; p <= 100; p += 25) {
+      const deg = (p / 100) * 115;
+      const major = p % 50 === 0;
+      const [x1, y1] = polar(60, 60, major ? 39 : 43, deg);
+      const [x2, y2] = polar(60, 60, 49, deg);
+      g.appendChild(el('line', { x1, y1, x2, y2, stroke: '#dce6f2', 'stroke-width': major ? 1.5 : 0.8 }));
     }
-    g.appendChild(this.hdgCard);
-    // Top lubber triangle & center aircraft reference
-    g.appendChild(el('polygon', { points: '60,11 56,4 64,4', fill: '#f59e0b' }));
-    g.appendChild(el('path', { d: 'M60 47 L60 73 M49 58 L71 58 M55 69 L65 69', stroke: '#f59e0b', 'stroke-width': 1.8 }));
-    this.hdgText = el('text', { x: 60, y: 92, fill: '#6df5a0', 'font-size': 9.5, 'text-anchor': 'middle', 'font-family': 'monospace' }, '000°');
-    g.appendChild(this.hdgText);
+    g.appendChild(el('text', { x: 25, y: 78, fill: '#f87171', 'font-size': 7, 'font-weight': '700' }, 'BRZ'));
+    g.appendChild(el('text', { x: 82, y: 78, fill: '#4ade80', 'font-size': 7, 'font-weight': '700' }, 'TAH'));
+
+    this.effText = el(
+      'text',
+      { x: 60, y: 88, fill: '#e2ebf5', 'font-size': 11.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' },
+      '0 kN',
+    );
+    this.effModeText = el(
+      'text',
+      { x: 60, y: 100, fill: '#94a3b8', 'font-size': 7.2, 'text-anchor': 'middle', 'font-family': 'monospace' },
+      'VÝBĚH',
+    );
+    g.append(this.effText, this.effModeText);
+
+    this.effNeedle = el('line', {
+      x1: 60,
+      y1: 65,
+      x2: 60,
+      y2: 19,
+      stroke: '#38bdf8',
+      'stroke-width': 2.4,
+      'stroke-linecap': 'round',
+    });
+    g.appendChild(this.effNeedle);
+    g.appendChild(el('circle', { cx: 60, cy: 60, r: 4.2, fill: '#475569', stroke: '#cbd5e1', 'stroke-width': 1 }));
     return svg;
   }
 
-  private buildVsi(): SVGSVGElement {
-    const { svg, g } = this.createDialShell('VSI FPM');
-    // 0 at left (270°), +2000 at right-top (90°), -2000 at right-bottom (90°)
-    const ticks = [-20, -15, -10, -5, 0, 5, 10, 15, 20]; // x100 fpm
-    for (const v of ticks) {
-      const deg = 270 + (v / 20) * 165;
-      const major = v % 5 === 0;
-      const [x1, y1] = polar(60, 60, major ? 41 : 45, deg);
-      const [x2, y2] = polar(60, 60, 50, deg);
-      g.appendChild(el('line', { x1, y1, x2, y2, stroke: '#e2ebf5', 'stroke-width': major ? 1.5 : 0.9 }));
-      if (Math.abs(v) !== 15) {
-        const [tx, ty] = polar(60, 60, 32, deg);
-        g.appendChild(
-          el('text', { x: tx, y: ty + 3, fill: '#d8e3ee', 'font-size': 8.5, 'text-anchor': 'middle' }, String(Math.abs(v) / 10)),
-        );
-      }
+  private buildBrakeManometer(): SVGSVGElement {
+    const { svg, g } = this.createDialShell('BRZDY BAR');
+    // 0..6 bar -> 225..495 deg
+    const barToDeg = (bar: number) => 225 + (Math.max(0, Math.min(6, bar)) / 6) * 270;
+
+    g.appendChild(el('path', { d: arcPath(60, 60, 46, barToDeg(4.6), barToDeg(5.3)), fill: 'none', stroke: '#22c55e', 'stroke-width': 3.5 }));
+    g.appendChild(el('path', { d: arcPath(60, 60, 46, barToDeg(0), barToDeg(3.2)), fill: 'none', stroke: '#ef4444', 'stroke-width': 3.5 }));
+
+    for (let b = 0; b <= 6; b++) {
+      const deg = barToDeg(b);
+      const [x1, y1] = polar(60, 60, 40, deg);
+      const [x2, y2] = polar(60, 60, 49, deg);
+      g.appendChild(el('line', { x1, y1, x2, y2, stroke: '#dce6f2', 'stroke-width': 1.4 }));
+      const [tx, ty] = polar(60, 60, 32, deg);
+      g.appendChild(el('text', { x: tx, y: ty + 2.8, fill: '#cbd5e1', 'font-size': 7.8, 'text-anchor': 'middle' }, String(b)));
     }
-    this.vsiNeedle = el('line', { x1: 60, y1: 60, x2: 18, y2: 60, stroke: '#ffffff', 'stroke-width': 2.2, 'stroke-linecap': 'round' });
-    g.appendChild(this.vsiNeedle);
-    g.appendChild(el('circle', { cx: 60, cy: 60, r: 4, fill: '#475569', stroke: '#cbd5e1', 'stroke-width': 1 }));
+
+    this.bpText = el(
+      'text',
+      { x: 60, y: 92, fill: '#e2ebf5', 'font-size': 8.2, 'text-anchor': 'middle', 'font-family': 'monospace' },
+      'HP 5.0 | BV 0.0',
+    );
+    g.appendChild(this.bpText);
+
+    this.bcNeedle = el('line', { x1: 60, y1: 64, x2: 60, y2: 24, stroke: '#ef4444', 'stroke-width': 2.2, 'stroke-linecap': 'round' });
+    this.bpNeedle = el('line', { x1: 60, y1: 64, x2: 60, y2: 19, stroke: '#facc15', 'stroke-width': 2.0, 'stroke-linecap': 'round' });
+    g.append(this.bcNeedle, this.bpNeedle);
+    g.appendChild(el('circle', { cx: 60, cy: 60, r: 4.2, fill: '#475569', stroke: '#cbd5e1', 'stroke-width': 1 }));
     return svg;
   }
 
-  update(t: AircraftTelemetry, inputs: ControlInputs): void {
-    // ASI
-    const asiDeg = (Math.max(0, Math.min(this.spec.speedsKt.maxDial, t.iasKt)) / this.spec.speedsKt.maxDial) * 320 + 20;
-    this.asiNeedle.setAttribute('transform', `rotate(${asiDeg.toFixed(1)} 60 60)`);
-    this.asiText.textContent = `${Math.round(t.iasKt)}`;
+  private buildSignalRepeater(): SVGSVGElement {
+    const { svg, g } = this.createDialShell('NÁVĚST / TRAŤ');
 
-    // Turn & Slip (3 deg/s = 20 deg bank symbol; slip ball slides along curved arc)
-    const tcAngle = Math.max(-32, Math.min(32, (t.turnRateDegS / 3.0) * 20));
-    this.tcPlane.setAttribute('transform', `rotate(${tcAngle.toFixed(1)} 60 52)`);
-    const bx = 60 + t.slipBall * 25;
-    const by = 92 - (t.slipBall * t.slipBall) * 4.5;
-    this.slipBall.setAttribute('cx', bx.toFixed(1));
-    this.slipBall.setAttribute('cy', by.toFixed(1));
+    // Mini signal head inside dial
+    g.appendChild(el('rect', { x: 24, y: 31, width: 22, height: 54, rx: 6, fill: '#18202a', stroke: '#475569', 'stroke-width': 1.2 }));
+    this.sigLampY = el('circle', { cx: 35, cy: 43, r: 5.2, fill: '#222b35' });
+    this.sigLampG = el('circle', { cx: 35, cy: 58, r: 5.2, fill: '#222b35' });
+    this.sigLampR = el('circle', { cx: 35, cy: 73, r: 5.2, fill: '#222b35' });
+    g.append(this.sigLampY, this.sigLampG, this.sigLampR);
 
-    // Altimeter
-    const alt100Deg = ((t.altitudeFt % 1000) / 1000) * 360;
-    const alt1000Deg = ((t.altitudeFt % 10000) / 10000) * 360;
-    this.altLong.setAttribute('transform', `rotate(${alt100Deg.toFixed(1)} 60 60)`);
-    this.altShort.setAttribute('transform', `rotate(${alt1000Deg.toFixed(1)} 60 60)`);
-    this.altText.textContent = `${Math.round(t.altitudeFt)}`;
+    this.sigDistText = el('text', { x: 77, y: 46, fill: '#e2ebf5', 'font-size': 9.5, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '--- m');
+    this.sigVoltText = el('text', { x: 77, y: 64, fill: '#38bdf8', 'font-size': 9.2, 'font-weight': '700', 'text-anchor': 'middle', 'font-family': 'monospace' }, '3.0 kV');
+    this.sigGradeText = el('text', { x: 77, y: 80, fill: '#cbd5e1', 'font-size': 8.5, 'text-anchor': 'middle', 'font-family': 'monospace' }, '0.0 ‰');
+    g.append(this.sigDistText, this.sigVoltText, this.sigGradeText);
 
-    // Heading
-    this.hdgCard.setAttribute('transform', `rotate(${(-t.headingDeg).toFixed(1)} 60 60)`);
-    this.hdgText.textContent = `${String(Math.round(t.headingDeg) % 360).padStart(3, '0')}°`;
+    return svg;
+  }
 
-    // VSI
-    const vsiClamped = Math.max(-2000, Math.min(2000, t.vsiFpm));
-    const vsiDeg = (vsiClamped / 2000) * 165; // relative to pointing left (270°)
-    this.vsiNeedle.setAttribute('transform', `rotate(${vsiDeg.toFixed(1)} 60 60)`);
+  update(telemetry: TrainTelemetry, inputs: TrainControlInputs, tt: TimetableSnapshot): void {
+    // 1. Speedometer
+    const spdDeg = this.speedToDeg(telemetry.speedKmh);
+    this.spdNeedle.setAttribute('transform', `rotate(${spdDeg.toFixed(1)} 60 60)`);
+    this.spdText.textContent = String(Math.round(telemetry.speedKmh));
+    this.spdText.setAttribute('fill', telemetry.overspeed ? '#f87171' : '#6df5a0');
 
-    // Compact icon/symbol systems readout strip (diffed so native hover tooltips stay stable)
-    const thrPct = Math.round(inputs.throttle * 100);
-    const rpmRounded = Math.round(t.rpm / 10) * 10;
-    const flapDeg = Math.round(t.flapDeg);
-    const trimPct = Math.round(inputs.trim * 100);
-    const gearState = t.gearPos > 0.9 ? 'DN' : t.gearPos < 0.1 ? 'UP' : '…';
-    const gearCls = t.gearPos > 0.9 ? 'ok' : t.gearPos < 0.1 ? 'muted' : 'warn';
-    const gearBadge = this.spec.retractableGear
-      ? `<span class="badge ${gearCls}" title="Podvozek [G]">◎ ${gearState}</span>`
-      : '';
-    const brakeActive = inputs.brakeLeft > 0.1 || inputs.brakeRight > 0.1;
-    const brakeSides = `${inputs.brakeLeft > 0.1 ? 'L' : ''}${inputs.brakeRight > 0.1 ? 'P' : ''}`;
+    const limDeg = this.speedToDeg(telemetry.maxLineSpeedKmh);
+    this.spdLimitMarker.setAttribute('transform', `rotate(${limDeg.toFixed(1)} 60 60)`);
+    this.spdLimitText.textContent = `MAX ${telemetry.maxLineSpeedKmh}`;
 
-    const isJet = this.spec.engine.type === 'jet';
-    const powerLabel = isJet ? `N1 ${Math.round(t.rpm)}%` : `${rpmRounded} RPM`;
-    const powerTitle = isJet ? 'Otáčky dmychadla N1' : 'Otáčky motoru';
+    if (inputs.arrEnabled) {
+      const arrDeg = this.speedToDeg(inputs.arrTargetKmh);
+      const [ax, ay] = polar(60, 60, 46, arrDeg);
+      this.spdArrBug.setAttribute('cx', ax.toFixed(1));
+      this.spdArrBug.setAttribute('cy', ay.toFixed(1));
+      this.spdArrBug.setAttribute('opacity', '1');
+    } else {
+      this.spdArrBug.setAttribute('opacity', '0');
+    }
 
+    // 2. Effort dial
+    const effDeg = telemetry.effortFrac * 115;
+    this.effNeedle.setAttribute('transform', `rotate(${effDeg.toFixed(1)} 60 60)`);
+    const kn = telemetry.effortFrac >= 0 ? telemetry.tractiveEffortKn : telemetry.brakeForceKn;
+    this.effText.textContent = `${Math.round(kn)} kN`;
+    if (inputs.emergencyBrake || telemetry.spadTripped) {
+      this.effModeText.textContent = 'RYCHLOBRZDA';
+      this.effModeText.setAttribute('fill', '#f87171');
+    } else if (telemetry.effortFrac > 0.03) {
+      this.effModeText.textContent = inputs.arrEnabled ? `ARR ${inputs.arrTargetKmh}` : `TAH ${Math.round(inputs.lever * 100)}%`;
+      this.effModeText.setAttribute('fill', '#4ade80');
+    } else if (telemetry.effortFrac < -0.03) {
+      this.effModeText.textContent = `BRZDA ${Math.round(Math.abs(inputs.lever) * 100)}%`;
+      this.effModeText.setAttribute('fill', '#fbbf24');
+    } else {
+      this.effModeText.textContent = inputs.arrEnabled ? `ARR ${inputs.arrTargetKmh}` : 'VÝBĚH';
+      this.effModeText.setAttribute('fill', '#94a3b8');
+    }
+
+    // 3. Brake pressures
+    const barToDeg = (bar: number) => 225 + (Math.max(0, Math.min(6, bar)) / 6) * 270;
+    this.bpNeedle.setAttribute('transform', `rotate(${barToDeg(telemetry.brakePipeBar).toFixed(1)} 60 60)`);
+    this.bcNeedle.setAttribute('transform', `rotate(${barToDeg(telemetry.brakeCylBar).toFixed(1)} 60 60)`);
+    this.bpText.textContent = `HP ${telemetry.brakePipeBar.toFixed(1)} | BV ${telemetry.brakeCylBar.toFixed(1)}`;
+
+    // 4. Signal Repeater & Voltage/Grade
+    const asp = tt.nextSignal?.aspect ?? 'green';
+    this.sigLampG.setAttribute('fill', asp === 'green' ? '#22ff77' : '#222b35');
+    this.sigLampY.setAttribute('fill', asp === 'yellow' ? '#ffd026' : '#222b35');
+    this.sigLampR.setAttribute('fill', asp === 'red' ? '#ff3030' : '#222b35');
+    this.sigDistText.textContent = tt.nextSignal
+      ? tt.nextSignal.distM >= 1000
+        ? `${(tt.nextSignal.distM / 1000).toFixed(1)} km`
+        : `${Math.round(tt.nextSignal.distM)} m`
+      : '---';
+    this.sigVoltText.textContent = `${telemetry.lineVoltageKv.toFixed(1)} kV`;
+    this.sigVoltText.setAttribute('fill', telemetry.lineVoltageKv > 0.5 ? '#38bdf8' : '#f87171');
+    const gSign = telemetry.gradePermille > 0.2 ? '+' : '';
+    this.sigGradeText.textContent = `${gSign}${telemetry.gradePermille.toFixed(1)} ‰`;
+
+    // 5. Interactive status strip badges
+    const statusSig = [
+      inputs.reverser,
+      inputs.doorsOpen ? 1 : 0,
+      Math.round(telemetry.doorOpenFrac * 10),
+      inputs.pantographUp ? 1 : 0,
+      inputs.arrEnabled ? inputs.arrTargetKmh : 0,
+      inputs.headlights,
+      inputs.emergencyBrake ? 1 : 0,
+      telemetry.wheelSlip ? 1 : 0,
+      telemetry.spadTripped ? 1 : 0,
+      telemetry.overspeed ? 1 : 0,
+      Math.round(telemetry.km * 10),
+    ].join('|');
+
+    if (statusSig !== this.lastStatusSig) {
+      this.lastStatusSig = statusSig;
+      const revTxt = inputs.reverser === 1 ? 'VPŘED' : inputs.reverser === -1 ? 'VZAD' : 'NEUTRÁL';
+      const hlTxt = inputs.headlights === 2 ? 'DÁLK' : inputs.headlights === 1 ? 'TLUM' : 'VYP';
+      this.statusEl.innerHTML = `
+        <span class="badge info">km ${telemetry.km.toFixed(1)}</span>
+        <span class="badge ${inputs.reverser === 0 ? 'warn' : 'ok'}">SMĚR ${revTxt}</span>
+        <button class="badge clickable ${inputs.doorsOpen ? 'warn' : 'ok'}" data-act="doors">DVEŘE ${inputs.doorsOpen ? 'OTEVŘ.' : 'ZAVŘ.'} [O]</button>
+        <button class="badge clickable ${inputs.pantographUp ? 'ok' : 'danger'}" data-act="panto">SBĚRAČ ${inputs.pantographUp ? 'NAHOŘE' : 'DOLE'} [U]</button>
+        <button class="badge clickable ${inputs.arrEnabled ? 'info' : 'muted'}" data-act="arr">ARR ${inputs.arrEnabled ? `${inputs.arrTargetKmh}` : 'VYP'} [K]</button>
+        <button class="badge clickable ${inputs.headlights > 0 ? 'ok' : 'muted'}" data-act="lights">SVĚTLA ${hlTxt} [L]</button>
+        ${inputs.emergencyBrake || telemetry.spadTripped ? `<button class="badge clickable danger blink" data-act="ebrake">${telemetry.spadTripped ? 'SPAD — STŮJ!' : 'RYCHLOBRZDA'} [Space]</button>` : ''}
+        ${telemetry.wheelSlip ? `<span class="badge warn blink">PROKLUZ</span>` : ''}
+        ${telemetry.overspeed ? `<span class="badge danger blink">PŘEKROČENÍ RYCHLOSTI</span>` : ''}
+      `;
+      this.statusEl.querySelectorAll('[data-act]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const act = (btn as HTMLElement).dataset.act;
+          if (act === 'doors') this.callbacks.onToggleDoors();
+          else if (act === 'panto') this.callbacks.onTogglePantograph();
+          else if (act === 'arr') this.callbacks.onToggleArr();
+          else if (act === 'lights') this.callbacks.onCycleHeadlights();
+          else if (act === 'ebrake') this.callbacks.onToggleEmergencyBrake();
+        });
+      });
+    }
+
+    // 6. Timetable Card (Jízdní řád)
+    const delayMin = Math.floor(tt.delaySec / 60);
+    const delayRemSec = Math.floor(tt.delaySec % 60);
+    const delayStr = tt.delaySec >= 5 ? `+${delayMin}:${String(delayRemSec).padStart(2, '0')}` : 'VČAS';
+    const delayCls = tt.delaySec >= 60 ? 'danger' : tt.delaySec >= 15 ? 'warn' : 'ok';
+
+    const startIdx = Math.max(0, tt.currentStopIndex);
+    const visibleStops = tt.stops.slice(startIdx, startIdx + 5);
+    const rowsHtml = visibleStops
+      .map((st, idx) => {
+        const isCurrent = idx === 0;
+        const distM = isCurrent ? tt.distToNextStopM : 0;
+        const distTxt = isCurrent
+          ? st.arrived
+            ? 'u peronu'
+            : distM >= 1000
+              ? `${(distM / 1000).toFixed(1)} km`
+              : `${Math.round(distM)} m`
+          : `km ${st.station.km.toFixed(1)}`;
+        return `
+          <div class="tt-row ${isCurrent ? 'current' : ''}">
+            <span class="tt-name">${st.station.name}</span>
+            <span class="tt-dist">${distTxt}</span>
+            <span class="tt-time">${formatClockHM(st.depSec)}</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    const showSkip = tt.activeStop?.arrived && tt.waitForDepSec > 4 && !tt.completed;
     const nextHtml = `
-      <span class="badge ${inputs.engineOn ? 'ok' : 'danger'}" title="Motor [0]">⚡ ${inputs.engineOn ? 'ON' : 'OFF'}</span>
-      <span class="badge" title="Tah motoru [1–9]">▲ ${thrPct}%</span>
-      <span class="badge" title="${powerTitle}">${powerLabel}</span>
-      <span class="badge ${flapDeg > 1 ? 'info' : ''}" title="Klapky [F/R]">◿ ${flapDeg}°</span>
-      <span class="badge" title="Trim výškovky [W/S / kolečko]">↕ ${trimPct >= 0 ? '+' : ''}${trimPct}%</span>
-      ${gearBadge}
-      ${inputs.parkingBrake ? '<span class="badge warn" title="Parkovací brzda [Mezerník]">🅿</span>' : ''}
-      ${brakeActive ? `<span class="badge warn" title="Brzdy [, / .]">B ${brakeSides}</span>` : ''}
-      ${t.stallWarning ? '<span class="badge danger blink" title="Varování před pádem">⚠ STALL</span>' : ''}
+      <div class="tt-head">
+        <span class="tt-code">${tt.service.code}</span>
+        <span class="tt-clock">${formatClockSec(tt.clockSec)}</span>
+        <span class="badge ${delayCls}">${delayStr}</span>
+      </div>
+      <div class="tt-hint ${tt.canDepart ? 'go' : ''}">${tt.driverHint}</div>
+      ${
+        tt.activeStop?.arrived && !tt.boardingDone && !tt.completed
+          ? `<div class="tt-bar"><div class="tt-bar-fill" style="width:${Math.round(tt.boardingProgress * 100)}%"></div></div>`
+          : ''
+      }
+      ${showSkip ? `<button id="btn-tt-skip" class="bar-btn tt-skip-btn">⏭ Přeskočit čekání na odjezd [T]</button>` : ''}
+      <div class="tt-list">${rowsHtml}</div>
     `;
-    if (nextHtml !== this.lastStatusHtml) {
-      this.lastStatusHtml = nextHtml;
-      this.statusEl.innerHTML = nextHtml;
+
+    if (nextHtml !== this.lastTimetableHtml) {
+      this.lastTimetableHtml = nextHtml;
+      this.timetableEl.innerHTML = nextHtml;
+      this.timetableEl.querySelector('#btn-tt-skip')?.addEventListener('click', () => {
+        this.callbacks.onSkipWait();
+      });
     }
   }
 }
