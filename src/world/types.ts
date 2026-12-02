@@ -75,6 +75,20 @@ export interface RoadOverpassPlacement {
   roadClass: 'm' | 't' | 'p' | 's';
 }
 
+export interface RetainingWallSpan {
+  s0: number;
+  s1: number;
+  side: -1 | 1;
+  heightM: number;
+  kind: 'concrete' | 'stone';
+}
+
+export interface NoiseBarrierSpan {
+  s0: number;
+  s1: number;
+  side: -1 | 1;
+}
+
 export interface RouteData {
   id: string;
   name: string;
@@ -91,4 +105,6 @@ export interface RouteData {
   signals: SignalPlacement[];
   crossings: CrossingPlacement[];
   roadOverpasses: RoadOverpassPlacement[];
+  retainingWalls?: RetainingWallSpan[];
+  noiseBarriers?: NoiseBarrierSpan[];
 }

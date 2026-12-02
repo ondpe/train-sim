@@ -78,6 +78,7 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
   });
   const bridgeConcreteMat = new THREE.MeshLambertMaterial({ color: '#91979e', flatShading: true, side: THREE.DoubleSide });
   const bridgeSteelMat = new THREE.MeshLambertMaterial({ color: '#495b66', flatShading: true, side: THREE.DoubleSide });
+  const viaductStoneMat = new THREE.MeshLambertMaterial({ color: '#a89f8d', flatShading: true, side: THREE.DoubleSide });
   const roadAsphaltMat = new THREE.MeshLambertMaterial({ color: '#4f5660', flatShading: true });
   const tunnelPortalMat = new THREE.MeshLambertMaterial({ color: '#787e84', flatShading: true });
   const hillSealMat = new THREE.MeshLambertMaterial({ color: '#657a4f', flatShading: true });
@@ -89,13 +90,17 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
   const halfSp = spline.halfTrackSpacingM; // 0 for single-track, 2.1 for double-track
   const trackOffsets = single ? [0] : [-halfSp, halfSp];
 
-  const embTop = halfSp + 2.7;
-  const embFoot = halfSp + 7.4;
+  // Deep natural 1:1.5 grassy railway embankment skirt so tracks elevated above valleys stay solidly grounded
+  const embTop = halfSp + 2.75;
+  const embMid = halfSp + 8.5;
+  const embFoot = halfSp + 17.5;
   const embankmentProfile: [number, number][] = [
-    [-embFoot, -5.8],
+    [-embFoot, -14.5],
+    [-embMid, -4.5],
     [-embTop, -0.58],
     [embTop, -0.58],
-    [embFoot, -5.8],
+    [embMid, -4.5],
+    [embFoot, -14.5],
   ];
 
   const balTop = halfSp + 1.85;
@@ -119,6 +124,19 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     [brOuter, 0.55],
     [brOuter, -1.35],
     [-brOuter, -1.35],
+  ];
+
+  // Stone masonry arch viaduct deck (Hlubočepské viadukty on Pražský Semmering!)
+  const stoneViaductDeckProfile: [number, number][] = [
+    [-brOuter, -2.6],
+    [-brOuter, 1.05],
+    [-brInner, 1.05],
+    [-brInner, -0.2],
+    [brInner, -0.2],
+    [brInner, 1.05],
+    [brOuter, 1.05],
+    [brOuter, -2.6],
+    [-brOuter, -2.6],
   ];
 
   // Clean low-profile concrete/plate-girder deck for short road/stream underpasses (< 70 m)
@@ -163,7 +181,7 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
         halfSp + RAIL_HALF_GAUGE,
       ];
 
-  // Precompute contiguous bridge span lengths so we distinguish Major River Truss Bridges vs Short Viaducts
+  // Precompute contiguous bridge span lengths to distinguish river steel trusses, stone viaducts, and short underpasses
   const bridgeSpans: { s0: number; s1: number; len: number }[] = [];
   {
     const pts = spline.route.points;
@@ -181,12 +199,22 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
       }
     }
   }
-  const isMajorBridgeAt = (s: number) => bridgeSpans.some((b) => b.len >= 70 && s >= b.s0 - 5 && s <= b.s1 + 5);
+  const getBridgeSpanAt = (s: number) => bridgeSpans.find((b) => s >= b.s0 - 5 && s <= b.s1 + 5);
+  const isMajorBridgeAt = (s: number) => {
+    const sp = getBridgeSpanAt(s);
+    return Boolean(sp && sp.len >= 70);
+  };
+  const isStoneViaductAt = (s: number) => {
+    if (!single || s < 5000) return false;
+    const sp = getBridgeSpanAt(s);
+    return Boolean(sp && sp.len >= 35);
+  };
 
   const totalLen = spline.lengthM;
   const numChunks = Math.ceil(totalLen / CHUNK_LEN_M);
   const dummy = new THREE.Object3D();
   const pierCoords: { x: number; y: number; z: number; yaw: number }[] = [];
+  const viaductPierCoords: { x: number; y: number; z: number; yaw: number }[] = [];
 
   for (let c = 0; c < numChunks; c++) {
     const sStart = c * CHUNK_LEN_M;
@@ -197,6 +225,7 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     const balPos: number[] = [];
     const railPos: number[] = [];
     const bridgePos: number[] = [];
+    const viaductPos: number[] = [];
     const trussPos: number[] = [];
     const tunnelPos: number[] = [];
 
@@ -214,7 +243,18 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
 
       if (st === 'bridge') {
         const midS = (slice[0].s + slice[slice.length - 1].s) * 0.5;
-        if (isMajorBridgeAt(midS)) {
+        if (isStoneViaductAt(midS)) {
+          // Pražský Semmering stone-masonry viaduct (Hlubočepské viadukty): warm sandstone deck + tall piers
+          appendExtrudedProfile(slice, stoneViaductDeckProfile, viaductPos);
+          let lastPierS = -999;
+          for (let k = 1; k < slice.length - 1; k++) {
+            const p = slice[k];
+            if (p.s - lastPierS >= 18) {
+              lastPierS = p.s;
+              viaductPierCoords.push({ x: p.x, y: p.y, z: p.z, yaw: Math.atan2(p.tx, p.tz) });
+            }
+          }
+        } else if (isMajorBridgeAt(midS)) {
           // Major river bridge (Vyšehradský most / Mokropecký most): riveted steel truss + concrete piers
           const trIn = halfSp + 2.25;
           const trOut = halfSp + 2.6;
@@ -265,12 +305,14 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     const mBal = makeMesh(balPos, ballastMat);
     const mRail = makeMesh(railPos, railMat);
     const mBridge = makeMesh(bridgePos, bridgeConcreteMat);
+    const mViaduct = makeMesh(viaductPos, viaductStoneMat);
     const mTruss = makeMesh(trussPos, bridgeSteelMat);
     const mTun = makeMesh(tunnelPos, tunnelInnerMat);
     if (mEmb) chunkGroup.add(mEmb);
     if (mBal) chunkGroup.add(mBal);
     if (mRail) chunkGroup.add(mRail);
     if (mBridge) chunkGroup.add(mBridge);
+    if (mViaduct) chunkGroup.add(mViaduct);
     if (mTruss) chunkGroup.add(mTruss);
     if (mTun) chunkGroup.add(mTun);
     group.add(chunkGroup);
@@ -476,6 +518,115 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
       cuttingFloor,
     );
     group.add(portal);
+  }
+
+  // Tall stone-masonry piers for Pražský Semmering viaducts (reaching 26 m down into Prokopské údolí!)
+  if (viaductPierCoords.length > 0) {
+    const vPierGeo = new THREE.BoxGeometry(halfSp * 2 + 5.2, 26, 2.8);
+    const vPierMesh = new THREE.InstancedMesh(vPierGeo, viaductStoneMat, viaductPierCoords.length);
+    for (let i = 0; i < viaductPierCoords.length; i++) {
+      const p = viaductPierCoords[i];
+      dummy.position.set(p.x, p.y - 14.8, p.z);
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      vPierMesh.setMatrixAt(i, dummy.matrix);
+    }
+    vPierMesh.instanceMatrix.needsUpdate = true;
+    group.add(vPierMesh);
+  }
+
+  // Heuristic Retaining Walls (opěrné zdi) along steep hillside cuttings
+  const rwConcretePos: number[] = [];
+  const rwStonePos: number[] = [];
+  for (const rw of spline.route.retainingWalls ?? []) {
+    const samples = spline.sampleAdaptiveRange(rw.s0, rw.s1, 4, 12);
+    const innerLat = rw.side * (halfSp + 3.45);
+    const outerLat = rw.side * (halfSp + 4.45);
+    const h = rw.heightM;
+    const profile: [number, number][] =
+      rw.side === 1
+        ? [
+            [innerLat, -1.5],
+            [innerLat + 0.25, h],
+            [outerLat, h],
+            [outerLat, -1.5],
+          ]
+        : [
+            [outerLat, -1.5],
+            [outerLat, h],
+            [innerLat - 0.25, h],
+            [innerLat, -1.5],
+          ];
+    appendExtrudedProfile(samples, profile, rw.kind === 'stone' ? rwStonePos : rwConcretePos);
+  }
+  const mRwConc = makeMesh(rwConcretePos, tunnelPortalMat);
+  const mRwStone = makeMesh(rwStonePos, viaductStoneMat);
+  if (mRwConc) group.add(mRwConc);
+  if (mRwStone) group.add(mRwStone);
+
+  // Heuristic Czech SŽ Acoustic Noise Barriers (protihlukové stěny) in dense residential towns along Corridor 171
+  const nbPlinthPos: number[] = [];
+  const nbPanelPos: number[] = [];
+  const nbPosts: { x: number; y: number; z: number; yaw: number }[] = [];
+  for (const nb of spline.route.noiseBarriers ?? []) {
+    const samples = spline.sampleAdaptiveRange(nb.s0, nb.s1, 4, 12);
+    const lat0 = nb.side * (halfSp + 3.65);
+    const lat1 = nb.side * (halfSp + 3.88);
+    const plinthProfile: [number, number][] =
+      nb.side === 1
+        ? [
+            [lat0, -1.0],
+            [lat0, 0.95],
+            [lat1, 0.95],
+            [lat1, -1.0],
+          ]
+        : [
+            [lat1, -1.0],
+            [lat1, 0.95],
+            [lat0, 0.95],
+            [lat0, -1.0],
+          ];
+    const panelProfile: [number, number][] =
+      nb.side === 1
+        ? [
+            [lat0 + 0.04, 0.95],
+            [lat0 + 0.04, 3.15],
+            [lat1 - 0.04, 3.15],
+            [lat1 - 0.04, 0.95],
+          ]
+        : [
+            [lat1 + 0.04, 0.95],
+            [lat1 + 0.04, 3.15],
+            [lat0 - 0.04, 3.15],
+            [lat0 - 0.04, 0.95],
+          ];
+    appendExtrudedProfile(samples, plinthProfile, nbPlinthPos);
+    appendExtrudedProfile(samples, panelProfile, nbPanelPos);
+
+    for (let s = nb.s0; s <= nb.s1; s += 6) {
+      const smp = spline.sample(s, nb.side * (halfSp + 3.76));
+      nbPosts.push({ x: smp.x, y: smp.y, z: smp.z, yaw: Math.atan2(smp.tx, smp.tz) });
+    }
+  }
+  const nbPanelMat = new THREE.MeshLambertMaterial({ color: '#5c7288', flatShading: true, side: THREE.DoubleSide });
+  const mNbPlinth = makeMesh(nbPlinthPos, bridgeConcreteMat);
+  const mNbPanel = makeMesh(nbPanelPos, nbPanelMat);
+  if (mNbPlinth) group.add(mNbPlinth);
+  if (mNbPanel) group.add(mNbPanel);
+  if (nbPosts.length > 0) {
+    const postGeo = new THREE.BoxGeometry(0.28, 3.4, 0.16);
+    const postMesh = new THREE.InstancedMesh(postGeo, bridgeSteelMat, nbPosts.length);
+    for (let i = 0; i < nbPosts.length; i++) {
+      const p = nbPosts[i];
+      dummy.position.set(p.x, p.y + 1.5, p.z);
+      dummy.rotation.set(0, p.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      postMesh.setMatrixAt(i, dummy.matrix);
+    }
+    postMesh.instanceMatrix.needsUpdate = true;
+    group.add(postMesh);
   }
 
   // Buffer stops (zarážedla) at both terminals
