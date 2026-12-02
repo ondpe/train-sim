@@ -1,7 +1,8 @@
 {
-  "name": "Czech 3D Train Simulator — Praha–Beroun",
-  "short_name": "CZ Train Sim",
-  "description": "3D vlakový simulátor na trati 171 Praha hl.n. – Beroun s jednotkami Škoda RegioPanter 640 a 650.",
+  "id": "./",
+  "name": "CZ Rail 3D — Praha–Beroun & Praha–Řepy",
+  "short_name": "CZ Rail 3D",
+  "description": "3D vlakový simulátor na tratích 171 Praha hl.n. – Beroun (S7/R16) a 122 Pražský Semmering (S65) s jednotkami Škoda RegioPanter a PESA RegioFox.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -14,18 +15,25 @@
       "src": "./icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "./icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "./favicon.svg",
       "sizes": "any",
-      "type": "image/svg+xml"
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
   ]
 }

@@ -163,6 +163,69 @@ export class TrainControls {
       { passive: false },
     );
 
+    // Touch orbit (1-finger drag) and pinch-to-zoom (2 fingers) on the 3D viewport
+    let touchMode: 'none' | 'drag' | 'pinch' = 'none';
+    let lastTouchX = 0;
+    let lastTouchY = 0;
+    let lastPinchDist = 0;
+
+    this.targetEl.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length === 1) {
+          touchMode = 'drag';
+          lastTouchX = e.touches[0].clientX;
+          lastTouchY = e.touches[0].clientY;
+        } else if (e.touches.length === 2) {
+          touchMode = 'pinch';
+          lastPinchDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY,
+          );
+        }
+      },
+      { passive: true },
+    );
+
+    this.targetEl.addEventListener(
+      'touchmove',
+      (e) => {
+        if (touchMode === 'drag' && e.touches.length === 1) {
+          const dx = e.touches[0].clientX - lastTouchX;
+          const dy = e.touches[0].clientY - lastTouchY;
+          lastTouchX = e.touches[0].clientX;
+          lastTouchY = e.touches[0].clientY;
+          this.orbitYaw -= dx * 0.0075;
+          this.orbitPitch = Math.max(0.05, Math.min(1.25, this.orbitPitch + dy * 0.006));
+        } else if (touchMode === 'pinch' && e.touches.length === 2) {
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY,
+          );
+          if (lastPinchDist > 10 && dist > 10) {
+            const ratio = lastPinchDist / dist;
+            this.orbitDist = Math.max(10, Math.min(140, this.orbitDist * ratio));
+          }
+          lastPinchDist = dist;
+        }
+      },
+      { passive: true },
+    );
+
+    this.targetEl.addEventListener(
+      'touchend',
+      (e) => {
+        if (e.touches.length === 1) {
+          touchMode = 'drag';
+          lastTouchX = e.touches[0].clientX;
+          lastTouchY = e.touches[0].clientY;
+        } else {
+          touchMode = 'none';
+        }
+      },
+      { passive: true },
+    );
+
     window.addEventListener('keydown', (e) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;

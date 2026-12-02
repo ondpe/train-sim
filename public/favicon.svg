@@ -1,6 +1,71 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0d1722" />
-  <circle cx="32" cy="32" r="26" fill="none" stroke="#2c445c" stroke-width="2" />
-  <path d="M10 34 H54" stroke="#5dff9e" stroke-width="1.6" stroke-dasharray="4 3" opacity="0.55" />
-  <path d="M32 10 L36 26 L52 33 L52 38 L36 35 L35 47 L42 51 L42 54 L32 51.5 L22 54 L22 51 L29 47 L28 35 L12 38 L12 33 L28 26 Z" fill="#5dff9e" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#132236"/>
+      <stop offset="100%" stop-color="#09101a"/>
+    </linearGradient>
+    <linearGradient id="bodyGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2f6fa"/>
+      <stop offset="58%" stop-color="#dbe6f0"/>
+      <stop offset="100%" stop-color="#c3d4e4"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#009ae0"/>
+      <stop offset="100%" stop-color="#0068a8"/>
+    </linearGradient>
+    <linearGradient id="glassGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1c2f44"/>
+      <stop offset="100%" stop-color="#0b141f"/>
+    </linearGradient>
+    <radialGradient id="lampGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fffce0" stop-opacity="1"/>
+      <stop offset="55%" stop-color="#ffe78a" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#ffe78a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="214" fill="none" stroke="#1f3650" stroke-width="6"/>
+
+  <!-- Perspective railway sleepers & rails -->
+  <g stroke="#4b5e73" stroke-linecap="round">
+    <line x1="176" y1="398" x2="336" y2="398" stroke-width="8"/>
+    <line x1="158" y1="422" x2="354" y2="422" stroke-width="10"/>
+    <line x1="138" y1="450" x2="374" y2="450" stroke-width="12"/>
+  </g>
+  <path d="M196 382 L134 468" stroke="#9bb2c9" stroke-width="10" stroke-linecap="round"/>
+  <path d="M316 382 L378 468" stroke="#9bb2c9" stroke-width="10" stroke-linecap="round"/>
+
+  <!-- Overhead catenary wire & red pantograph -->
+  <line x1="88" y1="92" x2="424" y2="92" stroke="#5dff9e" stroke-width="5" stroke-dasharray="14 10" opacity="0.65"/>
+  <path d="M214 100 H298 M234 100 L214 128 L256 146 L298 128 L278 100" fill="none" stroke="#ef4444" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/>
+
+  <!-- Train body (Czech RegioPanter / Najbrt silhouette) -->
+  <path d="M148 214 C148 164 184 142 256 142 C328 142 364 164 364 214 L372 344 C372 368 354 384 328 384 L184 384 C158 384 140 368 140 344 Z" fill="url(#bodyGrad)"/>
+
+  <!-- ČD Najbrt blue lower band -->
+  <path d="M143 292 L369 292 L372 344 C372 368 354 384 328 384 L184 384 C158 384 140 368 140 344 Z" fill="url(#blueGrad)"/>
+
+  <!-- Crisp green accent stripe -->
+  <rect x="142" y="282" width="228" height="12" rx="4" fill="#5dff9e"/>
+
+  <!-- Destination LED display -->
+  <rect x="208" y="156" width="96" height="22" rx="6" fill="#0d1722"/>
+  <rect x="220" y="163" width="72" height="8" rx="3" fill="#fbbf24"/>
+
+  <!-- Panoramic cab windshield -->
+  <path d="M168 206 C168 192 180 184 198 184 L314 184 C332 184 344 192 344 206 L348 264 C348 272 341 276 332 276 L180 276 C171 276 164 272 164 264 Z" fill="url(#glassGrad)" stroke="#0f1b2a" stroke-width="4"/>
+  <!-- Subtle windshield reflection -->
+  <path d="M182 194 L224 194 L196 266 L174 266 Z" fill="#ffffff" opacity="0.1"/>
+
+  <!-- Dual LED headlights with warm glow -->
+  <circle cx="186" cy="330" r="30" fill="url(#lampGlow)"/>
+  <circle cx="326" cy="330" r="30" fill="url(#lampGlow)"/>
+  <circle cx="186" cy="330" r="14" fill="#fffbe6"/>
+  <circle cx="326" cy="330" r="14" fill="#fffbe6"/>
+
+  <!-- Center coupler & skirt detail -->
+  <rect x="226" y="348" width="60" height="18" rx="6" fill="#0d1722"/>
+  <rect x="240" y="353" width="32" height="8" rx="3" fill="#94a3b8"/>
 </svg>

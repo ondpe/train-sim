@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cz-train-sim-v5';
+const CACHE_NAME = 'cz-train-sim-v6';
 
 const PRECACHE_URLS = [
   './',
@@ -7,6 +7,8 @@ const PRECACHE_URLS = [
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
+  './icon-maskable-512.png',
+  './apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {

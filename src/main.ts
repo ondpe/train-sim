@@ -372,7 +372,7 @@ async function bootstrap(): Promise<void> {
     onModeChange: (on) => topBarHandle.setMobileActive(on),
     onCameraCycle: cycleCamera,
   });
-  if (isTouch) mobileCtrl.setEnabled(true);
+  if (isTouch) mobileCtrl.setEnabled(true, true);
 
   applyService(currentService);
 
@@ -385,6 +385,9 @@ async function bootstrap(): Promise<void> {
     selectTrain(trainId: string) {
       const next = TRAIN_LIST.find((t) => t.id === trainId);
       if (next) setTrain(next);
+    },
+    setMobileMode(on: boolean, showWelcome = false) {
+      mobileCtrl.setEnabled(on, showWelcome);
     },
     jumpTo(s: number, camMode?: CameraMode, timeHour?: number, headlights?: 0 | 1 | 2) {
       physics.reset(s, currentService.dir, currentService.trackIndex, false);

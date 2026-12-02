@@ -559,45 +559,91 @@ body.mobile-mode .bar-group {
 
 body.mobile-mode .brand,
 body.mobile-mode .bar-field .ui-ico,
-body.mobile-mode #btn-autoyaw,
 body.mobile-mode #btn-help {
   display: none;
 }
 
 body.mobile-mode .bar-field select {
-  max-width: 96px;
-  padding: 2px 4px;
+  max-width: 118px;
+  padding: 2px 5px;
   font-size: 10.5px;
   height: 24px;
 }
 
-body.mobile-mode #sel-aircraft {
-  max-width: 82px;
+body.mobile-mode #sel-train {
+  max-width: 112px;
 }
 
-body.mobile-mode #sel-ils {
-  max-width: 78px;
+body.mobile-mode #sel-service {
+  max-width: 145px;
 }
 
 body.mobile-mode .icon-btn {
-  width: 25px;
+  width: 26px;
   height: 24px;
 }
 
 body.mobile-mode .wx-btn {
   height: 24px;
-  padding: 0 5px;
+  padding: 0 6px;
   font-size: 10.5px;
   gap: 3px;
 }
 
-body.mobile-mode #instruments .dial-row,
 body.mobile-mode #pointer-hint {
   display: none !important;
 }
 
 body.mobile-mode #instruments {
-  bottom: max(6px, env(safe-area-inset-bottom));
+  bottom: max(5px, env(safe-area-inset-bottom));
+  gap: 3px;
+}
+
+body.mobile-mode #instruments .status-strip {
+  gap: 3px;
+  max-width: calc(100vw - 180px);
+}
+
+body.mobile-mode #instruments .badge {
+  font-size: 9.5px;
+  padding: 1px 5px;
+}
+
+body.mobile-mode #instruments .dial-row {
+  padding: 3px 6px;
+  gap: 4px;
+  border-radius: 10px;
+}
+
+body.mobile-mode .dial-svg {
+  width: 64px;
+  height: 64px;
+}
+
+body.mobile-mode #timetable-card {
+  top: 38px;
+  right: calc(max(10px, env(safe-area-inset-right)) + 84px);
+  width: min(215px, 34vw);
+  padding: 5px 8px;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+body.mobile-mode #timetable-card .tt-hint {
+  font-size: 10px;
+  padding: 3px 5px;
+}
+
+body.mobile-mode #timetable-card .tt-list .tt-row:nth-child(n + 3) {
+  display: none;
+}
+
+body.mobile-mode .load-pill {
+  top: 38px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
 }
 
 .mobile-cockpit {
@@ -609,24 +655,24 @@ body.mobile-mode #instruments {
 
 .mob-side {
   position: fixed;
-  top: 38px;
-  bottom: max(10px, env(safe-area-inset-bottom));
+  top: 40px;
+  bottom: max(8px, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
   pointer-events: none;
 }
 
 .mob-left {
   left: max(10px, env(safe-area-inset-left));
-  width: 62px;
+  width: 68px;
 }
 
 .mob-right {
   right: max(10px, env(safe-area-inset-right));
-  width: 72px;
+  width: 76px;
 }
 
 .mob-btn {
@@ -638,19 +684,24 @@ body.mobile-mode #instruments {
   gap: 4px;
   width: 100%;
   min-height: 36px;
-  background: rgba(11, 17, 26, 0.74);
-  border: 1.5px solid rgba(148, 163, 184, 0.36);
+  background: rgba(11, 17, 26, 0.78);
+  border: 1.5px solid rgba(148, 163, 184, 0.38);
   border-radius: 10px;
   color: #e2e8f0;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   font-family: monospace;
-  backdrop-filter: blur(5px);
+  backdrop-filter: blur(6px);
   cursor: pointer;
+  transition: transform 0.08s ease, background 0.12s ease;
+}
+
+.mob-btn:active {
+  transform: scale(0.95);
 }
 
 .mob-btn.active {
-  background: rgba(56, 189, 248, 0.3);
+  background: rgba(56, 189, 248, 0.34);
   border-color: #38bdf8;
   color: #e0f2fe;
 }
@@ -667,72 +718,111 @@ body.mobile-mode #instruments {
 }
 
 .mob-btn.danger {
-  background: rgba(185, 28, 28, 0.55);
+  background: rgba(185, 28, 28, 0.58);
   border-color: #f87171;
   color: #fecaca;
 }
 
-.mob-thr-track {
+.mob-lever-track {
   pointer-events: auto;
   touch-action: none;
   position: relative;
   flex: 1;
-  min-height: 120px;
-  width: 48px;
+  min-height: 118px;
+  width: 62px;
   border-radius: 14px;
-  background: rgba(11, 17, 26, 0.72);
-  border: 1.5px solid rgba(148, 163, 184, 0.36);
-  backdrop-filter: blur(5px);
+  background: rgba(11, 17, 26, 0.78);
+  border: 1.5px solid rgba(148, 163, 184, 0.38);
+  backdrop-filter: blur(6px);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.mob-thr-fill {
+.mob-lever-ticks {
+  position: absolute;
+  inset: 6px 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  font-family: monospace;
+  font-size: 8.5px;
+  color: rgba(148, 163, 184, 0.7);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mob-lever-ticks .tick-zero {
+  color: #38bdf8;
+  font-weight: 800;
+}
+
+.mob-lever-zero {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  background: rgba(56, 189, 248, 0.65);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mob-lever-fill-pos {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 50%;
   height: 0%;
-  background: linear-gradient(to top, rgba(34, 197, 94, 0.38), rgba(74, 222, 128, 0.72));
+  background: linear-gradient(to top, rgba(34, 197, 94, 0.35), rgba(74, 222, 128, 0.72));
   pointer-events: none;
 }
 
-.mob-thr-knob {
+.mob-lever-fill-neg {
   position: absolute;
-  left: 4px;
-  right: 4px;
-  height: 20px;
-  bottom: -10px;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 0%;
+  background: linear-gradient(to bottom, rgba(239, 68, 68, 0.35), rgba(248, 113, 113, 0.75));
+  pointer-events: none;
+}
+
+.mob-lever-knob {
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  height: 22px;
+  bottom: calc(50% - 11px);
   border-radius: 7px;
   background: #e2e8f0;
   border: 2px solid #0f172a;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
   pointer-events: none;
+  z-index: 2;
 }
 
 .mob-thr-val {
   position: relative;
-  z-index: 2;
+  z-index: 3;
   font-family: monospace;
   font-size: 11px;
   font-weight: 800;
   color: #ffffff;
+  background: rgba(9, 14, 22, 0.62);
+  padding: 1px 4px;
+  border-radius: 4px;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   pointer-events: none;
 }
 
-.mob-trim-row {
-  display: flex;
-  gap: 4px;
-  width: 100%;
-}
-
 .mob-mini {
-  min-height: 30px;
-  font-size: 12px;
-  padding: 0;
+  min-height: 28px;
+  font-size: 11px;
+  padding: 0 2px;
 }
 
 .mob-flap-box {
