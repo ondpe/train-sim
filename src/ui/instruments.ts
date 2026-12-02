@@ -464,21 +464,36 @@ export class TrainInstrumentPanel {
       .join('');
 
     const showSkip = tt.activeStop?.arrived && tt.waitForDepSec > 4 && !tt.completed;
-    const nextHtml = `
-      <div class="tt-head">
-        <span class="tt-code">${tt.service.code}</span>
-        <span class="tt-clock">${formatClockSec(tt.clockSec)}</span>
-        <span class="badge ${delayCls}">${delayStr}</span>
-      </div>
-      <div class="tt-hint ${tt.canDepart ? 'go' : ''}">${tt.driverHint}</div>
-      ${
-        tt.activeStop?.arrived && !tt.boardingDone && !tt.completed
-          ? `<div class="tt-bar"><div class="tt-bar-fill" style="width:${Math.round(tt.boardingProgress * 100)}%"></div></div>`
-          : ''
-      }
-      ${showSkip ? `<button id="btn-tt-skip" class="bar-btn tt-skip-btn">⏭ Přeskočit čekání na odjezd [T]</button>` : ''}
-      <div class="tt-list">${rowsHtml}</div>
-    `;
+    const isCollapsed = this.timetableEl.classList.contains('tt-collapsed');
+    let nextHtml: string;
+    if (isCollapsed) {
+      const nextName = tt.activeStop?.station.name ?? '';
+      nextHtml = `
+        <button id="btn-tt-toggle" class="tt-pill-btn" title="Rozbalit jízdní řád">
+          <span class="tt-code">${tt.service.code}</span>
+          <span class="tt-clock">${formatClockHM(tt.clockSec)}</span>
+          <span class="tt-pill-next">${nextName}</span>
+          <span class="tt-pill-arrow">▾</span>
+        </button>
+      `;
+    } else {
+      nextHtml = `
+        <div class="tt-head">
+          <span class="tt-code">${tt.service.code}</span>
+          <span class="tt-clock">${formatClockSec(tt.clockSec)}</span>
+          <span class="badge ${delayCls}">${delayStr}</span>
+          <button id="btn-tt-toggle" class="tt-min-btn" title="Schovat jízdní řád">−</button>
+        </div>
+        <div class="tt-hint ${tt.canDepart ? 'go' : ''}">${tt.driverHint}</div>
+        ${
+          tt.activeStop?.arrived && !tt.boardingDone && !tt.completed
+            ? `<div class="tt-bar"><div class="tt-bar-fill" style="width:${Math.round(tt.boardingProgress * 100)}%"></div></div>`
+            : ''
+        }
+        ${showSkip ? `<button id="btn-tt-skip" class="bar-btn tt-skip-btn">⏭ Přeskočit čekání na odjezd [T]</button>` : ''}
+        <div class="tt-list">${rowsHtml}</div>
+      `;
+    }
 
     if (nextHtml !== this.lastTimetableHtml) {
       this.lastTimetableHtml = nextHtml;
@@ -486,6 +501,14 @@ export class TrainInstrumentPanel {
       this.timetableEl.querySelector('#btn-tt-skip')?.addEventListener('click', () => {
         this.callbacks.onSkipWait();
       });
+      this.timetableEl.querySelector('#btn-tt-toggle')?.addEventListener('click', () => {
+        this.setTimetableCollapsed(!this.timetableEl.classList.contains('tt-collapsed'));
+      });
     }
+  }
+
+  setTimetableCollapsed(collapsed: boolean): void {
+    this.timetableEl.classList.toggle('tt-collapsed', collapsed);
+    this.lastTimetableHtml = '';
   }
 }

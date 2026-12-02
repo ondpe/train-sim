@@ -28,7 +28,12 @@ import {
   appendInfraWorldAsync,
   buildBaseTerrainWorld,
 } from './world/terrainMesh';
-import { buildJunctionWorld, buildTrackWorld, type TrackWorldHandle } from './world/trackMesh';
+import {
+  buildJunctionWorld,
+  buildPrahaHlnYard,
+  buildTrackWorld,
+  type TrackWorldHandle,
+} from './world/trackMesh';
 import { TrainVisualModel } from './world/trainMesh';
 import { WeatherSystem } from './world/weather';
 import type { CoverData, InfraData, RegionMetadata, RouteData } from './world/types';
@@ -143,12 +148,13 @@ async function bootstrap(): Promise<void> {
   const stationWorlds: StationWorldHandle[] = [];
   const sceneryWorlds: SceneryWorldHandle[] = [];
 
-  // Trunk (Line 171): double-track, electrified, stations, scenery
+  // Trunk (Line 171): double-track, electrified, expanded 6-track Praha hl.n. yard, stations, scenery
   const trunkTrack = buildTrackWorld(trunkSpline);
+  const prahaYard = buildPrahaHlnYard(trunkSpline);
   const trunkCatenary = buildCatenaryWorld(trunkSpline);
   const trunkStations = buildStationsWorld(trunkSpline);
   const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true });
-  scene.add(trunkTrack.group, trunkCatenary.group, trunkStations.group, trunkScenery.group);
+  scene.add(trunkTrack.group, prahaYard, trunkCatenary.group, trunkStations.group, trunkScenery.group);
   trackWorlds.push(trunkTrack);
   catenaryWorlds.push(trunkCatenary);
   stationWorlds.push(trunkStations);
@@ -371,6 +377,10 @@ async function bootstrap(): Promise<void> {
     },
     onModeChange: (on) => topBarHandle.setMobileActive(on),
     onCameraCycle: cycleCamera,
+    onStartPlay: () => {
+      topBarHandle.setTopBarCollapsed(true);
+      instruments.setTimetableCollapsed(true);
+    },
   });
   if (isTouch) mobileCtrl.setEnabled(true, true);
 
@@ -388,6 +398,12 @@ async function bootstrap(): Promise<void> {
     },
     setMobileMode(on: boolean, showWelcome = false) {
       mobileCtrl.setEnabled(on, showWelcome);
+    },
+    setTopBarCollapsed(collapsed: boolean) {
+      topBarHandle.setTopBarCollapsed(collapsed);
+    },
+    setTimetableCollapsed(collapsed: boolean) {
+      instruments.setTimetableCollapsed(collapsed);
     },
     jumpTo(s: number, camMode?: CameraMode, timeHour?: number, headlights?: 0 | 1 | 2) {
       physics.reset(s, currentService.dir, currentService.trackIndex, false);

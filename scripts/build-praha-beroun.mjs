@@ -1441,7 +1441,14 @@ async function main() {
         p.ditch = 0.15;
       }
       for (const st of stations) {
-        if (Math.abs(p.s - st.s) < st.platformLenM * 0.5 + 25) {
+        if (st.id === 'praha_hln' && p.s <= 435) {
+          const t = p.s <= 295 ? 0 : (p.s - 295) / 140;
+          const u = t * t * (3 - 2 * t);
+          const halfYard = 23.0 * (1 - u) + (halfSp + 7.2) * u;
+          p.wFL = p.wCL = Math.max(p.wFL, halfYard);
+          p.wFR = p.wCR = Math.max(p.wFR, p.s <= 260 ? 33.0 : halfYard);
+          p.ditch = 0;
+        } else if (Math.abs(p.s - st.s) < st.platformLenM * 0.5 + 25) {
           p.wFL = p.wFR = p.wCL = p.wCR = halfSp + 7.2;
           p.ditch = 0;
           if (st.tier !== 'halt' && Math.abs(p.s - st.s) < (st.tier === 'major' ? 34 : 22)) p.wFR = p.wCR = halfSp + 21;
@@ -1765,7 +1772,9 @@ async function main() {
     crossings: [],
     roadOverpasses: [],
     lanes: [
-      { s: 0, o: [TRACK_HALF, -TRACK_HALF] },
+      { s: 0, o: [9.5, 9.5] },
+      { s: 285, o: [9.5, 9.5] },
+      { s: 435, o: [TRACK_HALF, -TRACK_HALF] },
       { s: Math.round(sJ - 150), o: [TRACK_HALF, -TRACK_HALF] },
       { s: Math.round(sJ - 40), o: [sideVal, sideVal] },
       { s: Math.round(sJ), o: [sideVal, sideVal] },

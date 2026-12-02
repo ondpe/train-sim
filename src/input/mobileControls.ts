@@ -17,6 +17,7 @@ export interface MobileTrainCallbacks {
   onEnableAudio: () => void;
   onModeChange: (enabled: boolean) => void;
   onCameraCycle: () => void;
+  onStartPlay?: () => void;
 }
 
 /**
@@ -245,6 +246,7 @@ export class MobileTrainController {
       this.startDismissed = true;
       this.startOverlay.classList.add('hidden');
       this.callbacks.onEnableAudio();
+      this.callbacks.onStartPlay?.();
       // Best-effort fullscreen + landscape lock on supported Android/Chrome browsers
       const docEl = document.documentElement;
       if (!document.fullscreenElement && docEl.requestFullscreen) {

@@ -94,7 +94,92 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
     const s1 = Math.min(spline.lengthM - 15, st.s + halfLen);
     const sides: (-1 | 1)[] = single && st.tier === 'halt' ? [1] : [-1, 1];
 
-    // Platforms on active side(s)
+    const mid = spline.sample(st.s, 0);
+    const yaw = Math.atan2(mid.tx, mid.tz);
+    const stGroup = new THREE.Group();
+    stGroup.position.set(mid.x, mid.y, mid.z);
+    stGroup.rotation.y = yaw;
+
+    // Special expanded 6-track multi-platform layout for Praha hl.n. (incl. dedicated Semmering track at +9.5 m!)
+    if (st.id === 'praha_hln') {
+      // 4 platforms serving all 6 tracks (-13.7, -9.5, -2.1, +2.1, +9.5 Semmering, +13.7):
+      // [innerLat, outerLat, yellowLeftEdge, yellowRightEdge]
+      const hlnPlats: [number, number, boolean, boolean][] = [
+        [-19.2, -15.28, false, true],  // Outer left platform (beside -13.7)
+        [-7.92, -3.68, true, true],    // Island platform 1 (between -9.5 and -2.1)
+        [3.68, 7.92, true, true],      // Island platform 2 (between +2.1 Beroun & +9.5 Semmering!)
+        [15.28, 19.2, true, false],    // Outer right platform (beside +13.7, at Fantova budova)
+      ];
+      for (const [lA, lB, yLeft, yRight] of hlnPlats) {
+        appendStationRibbon(spline, s0, s1, lA, lB, -2.5, 0.56, platPos);
+        if (yLeft) appendStationRibbon(spline, s0, s1, lA + 0.08, lA + 0.34, 0.56, 0.585, yellowPos);
+        if (yRight) appendStationRibbon(spline, s0, s1, lB - 0.34, lB - 0.08, 0.56, 0.585, yellowPos);
+      }
+
+      // Platform lamps & blue Czech station nameboards across all 4 platforms
+      const platCenters = [-17.2, -5.8, 5.8, 17.2];
+      const lampStep = 30;
+      const numLamps = Math.max(4, Math.floor(st.platformLenM / lampStep));
+      for (const pc of platCenters) {
+        // Local +X = left, so negate lateral right-offset for stGroup placement
+        const lx = -pc;
+        for (let i = 0; i < numLamps; i++) {
+          const lz = -halfLen + 14 + (i / Math.max(1, numLamps - 1)) * (st.platformLenM - 28);
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.2, 6), steelMat);
+          pole.position.set(lx, 3.1, lz);
+          const head = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.16, 0.28), lampHeadMat);
+          head.position.set(lx, 5.6, lz);
+          stGroup.add(pole, head);
+        }
+        for (const lz of [-halfLen * 0.55, 0, halfLen * 0.55]) {
+          const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.72, 2.8), signWhiteMat);
+          boardFrame.position.set(lx, 2.9, lz);
+          const boardFace = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.58, 2.64), signBlueMat);
+          boardFace.position.set(lx, 2.9, lz);
+          stGroup.add(boardFrame, boardFace);
+        }
+      }
+
+      // Grand Art Nouveau twin-bay vaulted steel-and-glass train hall spanning all 6 tracks (-19.6..+19.6 m)!
+      // Columns stand strictly on the 4 platforms (-19.0, -5.8, +5.8, +19.0) — 100% clear of all 6 tracks!
+      const hallLen = 195;
+      const archCount = 9;
+      const colXs = [-19.0, -5.8, 5.8, 19.0];
+      for (let a = 0; a < archCount; a++) {
+        const az = -hallLen * 0.5 + (a / (archCount - 1)) * hallLen;
+        for (const cx of colXs) {
+          const col = new THREE.Mesh(new THREE.BoxGeometry(0.55, 12.2, 0.55), steelMat);
+          col.position.set(cx, 6.1, az);
+          stGroup.add(col);
+        }
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(39.0, 0.65, 0.55), steelMat);
+        beam.position.set(0, 12.6, az);
+        stGroup.add(beam);
+      }
+      // Twin vaulted glass-and-steel roof bays
+      for (const bayCenter of [-12.4, 0, 12.4]) {
+        const bayW = bayCenter === 0 ? 11.8 : 13.4;
+        const rL = new THREE.Mesh(new THREE.BoxGeometry(bayW * 0.54, 0.24, hallLen), glassCanopyMat);
+        rL.position.set(bayCenter - bayW * 0.25, 13.35, 0);
+        rL.rotation.z = 0.2;
+        const rR = new THREE.Mesh(new THREE.BoxGeometry(bayW * 0.54, 0.24, hallLen), glassCanopyMat);
+        rR.position.set(bayCenter + bayW * 0.25, 13.35, 0);
+        rR.rotation.z = -0.2;
+        stGroup.add(rL, rR);
+      }
+
+      // Grand Fantova budova silhouette on the right (+28 m -> local -28 m)
+      const bldg = new THREE.Mesh(new THREE.BoxGeometry(16, 16, 92), facadeOchreMat);
+      bldg.position.set(-28.0, 7.6, 0);
+      const dome = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 9.5, 8.5, 8), canopyRoofMat);
+      dome.position.set(-28.0, 19.5, 0);
+      stGroup.add(bldg, dome);
+
+      group.add(stGroup);
+      return;
+    }
+
+    // Standard platforms on active side(s) for all other stations & halts
     for (const side of sides) {
       if (side === -1) {
         appendStationRibbon(spline, s0, s1, -platOuter, -platInner, -2.5, 0.56, platPos);
@@ -104,12 +189,6 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
         appendStationRibbon(spline, s0, s1, platInner + 0.08, platInner + 0.34, 0.56, 0.585, yellowPos);
       }
     }
-
-    const mid = spline.sample(st.s, 0);
-    const yaw = Math.atan2(mid.tx, mid.tz);
-    const stGroup = new THREE.Group();
-    stGroup.position.set(mid.x, mid.y, mid.z);
-    stGroup.rotation.y = yaw;
 
     // 1. Platform lighting poles + blue Czech station signboards along active platform(s)
     const lampStep = 28;
@@ -145,36 +224,7 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
     }
 
     // 2. Station architecture by tier
-    if (st.id === 'praha_hln') {
-      // Iconic Art Nouveau vaulted steel-and-glass train hall canopy spanning over the platforms!
-      const hallLen = 185;
-      const archCount = 9;
-      for (let a = 0; a < archCount; a++) {
-        const az = -hallLen * 0.5 + (a / (archCount - 1)) * hallLen;
-        const colL = new THREE.Mesh(new THREE.BoxGeometry(0.55, 11.5, 0.55), steelMat);
-        colL.position.set(-platOuter - 0.5, 5.75, az);
-        const colR = new THREE.Mesh(new THREE.BoxGeometry(0.55, 11.5, 0.55), steelMat);
-        colR.position.set(platOuter + 0.5, 5.75, az);
-        const archTop = new THREE.Mesh(new THREE.BoxGeometry(platOuter * 2 + 1.6, 0.6, 0.55), steelMat);
-        archTop.position.set(0, 12.2, az);
-        stGroup.add(colL, colR, archTop);
-      }
-      // Vaulted roof panels
-      const roofL = new THREE.Mesh(new THREE.BoxGeometry(platOuter + 1.4, 0.25, hallLen), glassCanopyMat);
-      roofL.position.set(-platOuter * 0.52, 12.7, 0);
-      roofL.rotation.z = 0.22;
-      const roofR = new THREE.Mesh(new THREE.BoxGeometry(platOuter + 1.4, 0.25, hallLen), glassCanopyMat);
-      roofR.position.set(platOuter * 0.52, 12.7, 0);
-      roofR.rotation.z = -0.22;
-      stGroup.add(roofL, roofR);
-
-      // Grand Fantova budova silhouette beside platform
-      const bldg = new THREE.Mesh(new THREE.BoxGeometry(16, 15, 76), facadeOchreMat);
-      bldg.position.set(platOuter + 9.5, 7.2, 0);
-      const dome = new THREE.Mesh(new THREE.CylinderGeometry(7, 9, 8, 8), canopyRoofMat);
-      dome.position.set(platOuter + 9.5, 18.5, 0);
-      stGroup.add(bldg, dome);
-    } else if (st.tier === 'major' || st.tier === 'station') {
+    if (st.tier === 'major' || st.tier === 'station') {
       // Classic Czech railway station building (výpravní budova) + platform canopies
       const bLen = st.tier === 'major' ? 48 : 26;
       const bH = st.tier === 'major' ? 11.5 : 8.2;

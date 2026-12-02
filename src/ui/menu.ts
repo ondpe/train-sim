@@ -31,6 +31,8 @@ const ICO_RESET = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M3 12a9 9 0 
 const ICO_HELP = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
 const ICO_CLOSE = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
 const ICO_LIVE = `<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
+const ICO_CHEV_UP = `<svg class="ui-ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg>`;
+const ICO_MENU = `<svg class="ui-ico" viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>`;
 
 function formatTime(hours: number): string {
   const totalMin = Math.floor((((hours % 24) + 24) % 24) * 60);
@@ -53,6 +55,7 @@ export function buildTopBar(
   setCameraLabel: (mode: CameraMode) => void;
   setTrainValue: (trainId: string) => void;
   setServiceValue: (serviceId: string) => void;
+  setTopBarCollapsed: (collapsed: boolean) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   container.innerHTML = `
@@ -75,8 +78,28 @@ export function buildTopBar(
       <button id="btn-audio" class="bar-btn icon-btn" title="Zvuky vlaku">${ICO_VOL_OFF}</button>
       <button id="btn-reset" class="bar-btn icon-btn" title="Restartovat spoj [Backspace]">${ICO_RESET}</button>
       <button id="btn-help" class="bar-btn icon-btn" title="Ovládání">${ICO_HELP}</button>
+      <button id="btn-hide-bar" class="bar-btn icon-btn" title="Schovat horní lištu">${ICO_CHEV_UP}</button>
     </div>
   `;
+
+  document.getElementById('top-bar-reveal')?.remove();
+  const revealBtn = document.createElement('button');
+  revealBtn.id = 'top-bar-reveal';
+  revealBtn.className = 'top-bar-reveal hidden';
+  revealBtn.title = 'Zobrazit horní lištu';
+  revealBtn.innerHTML = `${ICO_MENU}<span>Menu</span>`;
+  document.body.appendChild(revealBtn);
+
+  const setTopBarCollapsed = (collapsed: boolean) => {
+    document.body.classList.toggle('topbar-collapsed', collapsed);
+    revealBtn.classList.toggle('hidden', !collapsed);
+  };
+  (container.querySelector('#btn-hide-bar') as HTMLButtonElement).addEventListener('click', () => {
+    setTopBarCollapsed(true);
+  });
+  revealBtn.addEventListener('click', () => {
+    setTopBarCollapsed(false);
+  });
 
   document.getElementById('pause-banner')?.remove();
   document.getElementById('help-modal')?.remove();
@@ -363,6 +386,7 @@ export function buildTopBar(
     setServiceValue(serviceId: string) {
       selService.value = serviceId;
     },
+    setTopBarCollapsed,
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const preset = WEATHER_PRESETS[state.level] ?? WEATHER_PRESETS[0];
       btnWeatherTxt.textContent = `${state.level} · ${formatTime(state.timeHours)}`;

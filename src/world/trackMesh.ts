@@ -823,3 +823,180 @@ export function buildJunctionWorld(
 
   return group;
 }
+
+/**
+ * Builds the expanded 6-track Praha hl.n. station yard & throat (s = 0..435 m):
+ * - 4 additional platform tracks at lateral offsets -13.7, -9.5, +9.5 (Semmering / Line 122!), +13.7 m
+ * - Wide gravel ballast apron tapering cleanly into the Vinohradské tunely approach
+ * - Smoothstep throat curves merging all yard tracks into the double-track mainline (-2.1 / +2.1 m),
+ *   matching Line 122's exact lane keyframes (both departure +9.5 -> +2.1 and return +9.5 -> -2.1)
+ * - Instanced sleepers, buffer stops at s = 6 m, and throat switch machines
+ */
+export function buildPrahaHlnYard(trunkSpline: TrackSpline): THREE.Group {
+  const group = new THREE.Group();
+
+  const ballastMat = new THREE.MeshLambertMaterial({
+    color: '#5b544c',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  const railMat = new THREE.MeshPhongMaterial({
+    color: '#c2ccd6',
+    specular: new THREE.Color('#ffffff'),
+    shininess: 65,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const sleeperMat = new THREE.MeshLambertMaterial({ color: '#8e8d87', flatShading: true });
+  const bufRedMat = new THREE.MeshLambertMaterial({ color: '#c83228', flatShading: true });
+  const bufWhiteMat = new THREE.MeshLambertMaterial({ color: '#eef2f6', flatShading: true });
+  const steelMat = new THREE.MeshLambertMaterial({ color: '#4d5761', flatShading: true });
+
+  const smoothstep = (t: number) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
+  };
+
+  // 1. Wide gravel ballast apron under the 6-track station & throat (s = 0..435 m)
+  const balPos: number[] = [];
+  const sMax = Math.min(435, trunkSpline.lengthM - 10);
+  const balStep = 6;
+  const balPts: { x: number; y: number; z: number; rx: number; rz: number; halfW: number }[] = [];
+  for (let s = 0; s <= sMax + 0.01; s += balStep) {
+    const cs = Math.min(sMax, s);
+    const p = trunkSpline.sample(cs, 0);
+    const u = cs <= 285 ? 0 : smoothstep((cs - 285) / 150);
+    const halfW = 16.5 * (1 - u) + 4.8 * u;
+    balPts.push({ x: p.x, y: p.y, z: p.z, rx: p.rx, rz: p.rz, halfW });
+  }
+  for (let i = 0; i < balPts.length - 1; i++) {
+    const a = balPts[i];
+    const b = balPts[i + 1];
+    const axL = a.x - a.rx * a.halfW, azL = a.z - a.rz * a.halfW;
+    const axR = a.x + a.rx * a.halfW, azR = a.z + a.rz * a.halfW;
+    const bxL = b.x - b.rx * b.halfW, bzL = b.z - b.rz * b.halfW;
+    const bxR = b.x + b.rx * b.halfW, bzR = b.z + b.rz * b.halfW;
+    const ay = a.y - 0.22;
+    const by = b.y - 0.22;
+    balPos.push(
+      axL, ay, azL, bxL, by, bzL, axR, ay, azR,
+      axR, ay, azR, bxL, by, bzL, bxR, by, bzR,
+    );
+  }
+  const mBal = makeMesh(balPos, ballastMat);
+  if (mBal) group.add(mBal);
+
+  // 2. Additional yard tracks + smooth throat merges
+  // [startLat, endLat, sStart, sMergeStart, sMergeEnd, hasBuffer]
+  const yardTracks: [number, number, number, number, number, boolean][] = [
+    [-13.7, -2.1, 0, 285, 435, true],
+    [-9.5, -2.1, 0, 285, 415, true],
+    [9.5, 2.1, 0, 285, 435, true],     // Semmering (Line 122) departure track!
+    [9.5, -2.1, 285, 285, 435, false], // Semmering (Line 122) return throat crossover
+    [13.7, 2.1, 0, 285, 435, true],
+  ];
+
+  const railProfileFor = (latCenter: number): [number, number][] => [
+    [latCenter - 0.055, -0.16],
+    [latCenter - 0.045, 0.0],
+    [latCenter + 0.045, 0.0],
+    [latCenter + 0.055, -0.16],
+  ];
+
+  const latAt = (lat0: number, lat1: number, m0: number, m1: number, s: number) => {
+    if (s <= m0) return lat0;
+    if (s >= m1) return lat1;
+    return lat0 + (lat1 - lat0) * smoothstep((s - m0) / Math.max(1, m1 - m0));
+  };
+
+  const railPos: number[] = [];
+  const sleeperTransforms: { x: number; y: number; z: number; yaw: number; pitch: number }[] = [];
+
+  for (const [lat0, lat1, s0, m0, m1, hasBuffer] of yardTracks) {
+    const samples: { x: number; y: number; z: number; rx: number; rz: number }[] = [];
+    const step = 3.0;
+    for (let s = s0; s <= m1 + 0.01; s += step) {
+      const cs = Math.min(m1, s);
+      const l0 = latAt(lat0, lat1, m0, m1, cs);
+      const p0 = trunkSpline.sample(cs, l0);
+      const cs2 = Math.min(m1 + 2, cs + 0.6);
+      const l1 = latAt(lat0, lat1, m0, m1, cs2);
+      const p1 = trunkSpline.sample(cs2, l1);
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const len = Math.hypot(dx, dz) || 1;
+      samples.push({ x: p0.x, y: p0.y, z: p0.z, rx: -dz / len, rz: dx / len });
+    }
+    appendExtrudedProfile(samples, railProfileFor(-RAIL_HALF_GAUGE), railPos);
+    appendExtrudedProfile(samples, railProfileFor(RAIL_HALF_GAUGE), railPos);
+
+    // Sleepers along this yard track (stop slightly before final merge to avoid double-stacking on mainline)
+    const sleepEnd = m1 - 12;
+    for (let s = s0 + 2; s <= sleepEnd; s += 0.9) {
+      const l0 = latAt(lat0, lat1, m0, m1, s);
+      const p0 = trunkSpline.sample(s, l0);
+      const p1 = trunkSpline.sample(s + 0.6, latAt(lat0, lat1, m0, m1, s + 0.6));
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      const dz = p1.z - p0.z;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      sleeperTransforms.push({
+        x: p0.x,
+        y: p0.y - 0.19,
+        z: p0.z,
+        yaw: Math.atan2(dx, dz),
+        pitch: -Math.asin(Math.max(-0.5, Math.min(0.5, dy / len))),
+      });
+    }
+
+    if (hasBuffer) {
+      const smp = trunkSpline.sample(6, lat0);
+      const stop = new THREE.Group();
+      stop.position.set(smp.x, smp.y, smp.z);
+      stop.rotation.y = Math.atan2(smp.tx, smp.tz);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.45, 0.35), bufRedMat);
+      beam.position.set(0, 1.05, 0);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.47, 0.38), bufWhiteMat);
+      stripe.position.set(0, 1.05, 0);
+      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.2, 1.8), bufRedMat);
+      legL.position.set(-0.72, 0.55, 0);
+      const legR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.2, 1.8), bufRedMat);
+      legR.position.set(0.72, 0.55, 0);
+      stop.add(beam, stripe, legL, legR);
+      group.add(stop);
+    }
+  }
+
+  const mRail = makeMesh(railPos, railMat);
+  if (mRail) group.add(mRail);
+
+  if (sleeperTransforms.length > 0) {
+    const sleeperGeo = new THREE.BoxGeometry(2.5, 0.14, 0.24);
+    const sMesh = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperTransforms.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < sleeperTransforms.length; i++) {
+      const t = sleeperTransforms[i];
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.set(t.pitch, t.yaw, 0, 'YXZ');
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      sMesh.setMatrixAt(i, dummy.matrix);
+    }
+    sMesh.instanceMatrix.needsUpdate = true;
+    group.add(sMesh);
+  }
+
+  // Throat switch motor boxes at s = 420 m
+  for (const lat of [-4.2, 4.2]) {
+    const p = trunkSpline.sample(420, lat);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.34, 0.95), steelMat);
+    box.position.set(p.x, p.y + 0.02, p.z);
+    box.rotation.y = Math.atan2(p.tx, p.tz);
+    group.add(box);
+  }
+
+  return group;
+}
