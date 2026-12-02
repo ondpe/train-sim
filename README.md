@@ -19,8 +19,10 @@ Jednoduchý 3D vlakový simulátor běžící přímo v prohlížeči na reáln�
 ## Ovládání
 | Klávesa | Akce |
 | :--- | :--- |
-| `W` / `S` nebo `↑` / `↓` | Jízdní / brzdový kontrolér (Tah ↔ Brzda), při zapnutém ARR změna rychlosti po 5 km/h |
-| `X` nebo `0` | Výběh (nulový tah i brzda) |
+| `↑` / `↓` nebo `W` / `S` | Přepínání stupňů tahu a brzdy po pevných krocích (`−4` .. `0` .. `+4`) |
+| `6`–`9` | Přímé stupně tahu (`+1` jemný až `+4` plný tah) |
+| `5` nebo `0` / `X` | Stupeň `0` — udržování stávající rychlosti |
+| `4`–`1` | Přímé stupně brzdy (`−1` jemná až `−4` plná provozní brzda) |
 | `Mezerník` | Rychlobrzda / uvolnění po zásahu SPAD |
 | `O` | Otevřít / zavřít dveře (u nástupiště) |
 | `H` | Dvoutónová houkačka |

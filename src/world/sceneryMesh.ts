@@ -37,12 +37,126 @@ const COLOR_GREEN = new THREE.Color('#22ff77');
 const COLOR_YELLOW = new THREE.Color('#ffd026');
 const COLOR_RED = new THREE.Color('#ff2b2b');
 
+// Crisp 7-segment bitmasks for textureless 3D vector digits on Czech Rychlostníky (0..9)
+// Bits: 0=top, 1=top-right, 2=bot-right, 3=bottom, 4=bot-left, 5=top-left, 6=middle
+const DIGIT_SEGMENTS: Record<string, number[]> = {
+  '0': [0, 1, 2, 3, 4, 5],
+  '1': [1, 2],
+  '2': [0, 1, 6, 4, 3],
+  '3': [0, 1, 6, 2, 3],
+  '4': [5, 6, 1, 2],
+  '5': [0, 5, 6, 2, 3],
+  '6': [0, 5, 4, 3, 2, 6],
+  '7': [0, 1, 2],
+  '8': [0, 1, 2, 3, 4, 5, 6],
+  '9': [0, 1, 2, 3, 5, 6],
+};
+
+/**
+ * Build a 100% textureless Czech speed limit sign (Rychlostník):
+ * - White square plate with crisp black border and bold geometric digits (e.g. 60, 80, 100, 120)
+ * - Or yellow triangular warning sign (Předvěstník) 350 m before a speed reduction
+ */
+function createCzechSpeedSign(
+  speedKmh: number,
+  isWarning: boolean,
+  matPole: THREE.Material,
+  matBorder: THREE.Material,
+  matFaceWhite: THREE.Material,
+  matFaceYellow: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.85, 6), matPole);
+  pole.position.set(0, 1.42, 0);
+  g.add(pole);
+
+  const boardY = 2.85;
+  if (isWarning) {
+    // Yellow triangular Czech speed reduction warning board (pointing downward)
+    const triOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.06, 3), matBorder);
+    triOuter.rotation.x = Math.PI * 0.5;
+    triOuter.rotation.z = Math.PI;
+    triOuter.position.set(0, boardY, 0.02);
+    const triInner = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.08, 3), matFaceYellow);
+    triInner.rotation.x = Math.PI * 0.5;
+    triInner.rotation.z = Math.PI;
+    triInner.position.set(0, boardY, 0.03);
+    g.add(triOuter, triInner);
+  } else {
+    // Classic Czech white square Rychlostník with bold black frame
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.82, 0.06), matBorder);
+    frame.position.set(0, boardY, 0.02);
+    const face = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.70, 0.075), matFaceWhite);
+    face.position.set(0, boardY, 0.025);
+    g.add(frame, face);
+  }
+
+  // Render crisp bold 3D black digits on the front (+Z) face (e.g. "80", "100", "120")
+  const text = String(speedKmh);
+  const digitW = text.length >= 3 ? 0.17 : 0.22;
+  const digitH = isWarning ? 0.28 : 0.38;
+  const thick = text.length >= 3 ? 0.042 : 0.052;
+  const gap = text.length >= 3 ? 0.06 : 0.08;
+  const totalW = text.length * digitW + (text.length - 1) * gap;
+  const startX = -totalW * 0.5 + digitW * 0.5;
+  const digitCenterY = isWarning ? boardY + 0.09 : boardY;
+
+  for (let d = 0; d < text.length; d++) {
+    const segs = DIGIT_SEGMENTS[text[d]] ?? [];
+    const cx = startX + d * (digitW + gap);
+    const halfW = digitW * 0.5;
+    const halfH = digitH * 0.5;
+    const qH = digitH * 0.25;
+
+    for (const seg of segs) {
+      let sx = cx;
+      let sy = digitCenterY;
+      let w = digitW;
+      let h = thick;
+      if (seg === 0) {
+        sy = digitCenterY + halfH;
+      } else if (seg === 3) {
+        sy = digitCenterY - halfH;
+      } else if (seg === 6) {
+        sy = digitCenterY;
+      } else if (seg === 1) {
+        sx = cx + halfW;
+        sy = digitCenterY + qH;
+        w = thick;
+        h = halfH;
+      } else if (seg === 2) {
+        sx = cx + halfW;
+        sy = digitCenterY - qH;
+        w = thick;
+        h = halfH;
+      } else if (seg === 5) {
+        sx = cx - halfW;
+        sy = digitCenterY + qH;
+        w = thick;
+        h = halfH;
+      } else if (seg === 4) {
+        sx = cx - halfW;
+        sy = digitCenterY - qH;
+        w = thick;
+        h = halfH;
+      }
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.025), matBorder);
+      bar.position.set(sx, sy, 0.075);
+      g.add(bar);
+    }
+  }
+
+  return g;
+}
+
 /**
  * Trackside railway furniture & generic low-poly Czech scenery:
  * - Dynamic Czech light signals (návěstidla) reflecting live TimetableService aspects
+ * - Readable Czech Speed Limit Signs (rychlostníky) placed after EVERY station & at EVERY speed change,
+ *   plus yellow triangular warning signs (předvěstníky) 350 m before speed drops
  * - Animated level crossings (PZZ) with lowering barriers & flashing red lights
- * - Kilometer posts (kilometrovníky) & speed limit boards (rychlostníky)
- * - Chunked instanced low-poly spruce & deciduous trees along the Vltava/Berounka valley
+ * - Kilometer posts (kilometrovníky) & LOD instanced low-poly Czech trees
  */
 export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): SceneryWorldHandle {
   const group = new THREE.Group();
@@ -58,21 +172,19 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
   const mastRedMat = new THREE.MeshLambertMaterial({ color: '#d93829', flatShading: true });
   const mastWhiteMat = new THREE.MeshLambertMaterial({ color: '#eef2f6', flatShading: true });
   const headBlackMat = new THREE.MeshLambertMaterial({ color: '#181d23', flatShading: true });
+  const yellowSignMat = new THREE.MeshLambertMaterial({ color: '#facc15', flatShading: true });
   const lensGeo = new THREE.CircleGeometry(0.16, 8);
 
   for (const sig of spline.route.signals) {
-    // Place signal on the right side of the driver's active track facing oncoming train
     const trackLat = spline.getTrackLateralOffset(sig.trackIndex);
     const sigLat = trackLat + sig.dir * 2.55;
     const smp = spline.sample(sig.s, sigLat);
-    // Face oncoming train (-dir along tangent)
     const yaw = Math.atan2(-smp.tx * sig.dir, -smp.tz * sig.dir);
 
     const sigGroup = new THREE.Group();
     sigGroup.position.set(smp.x, smp.y, smp.z);
     sigGroup.rotation.y = yaw;
 
-    // Striped Czech mast (red-white for departure/main, black-white for distant/block)
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 4.9, 6), mastGreyMat);
     pole.position.set(0, 2.45, 0);
     sigGroup.add(pole);
@@ -87,7 +199,6 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
       sigGroup.add(band);
     }
 
-    // Signal head + hood
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.55, 0.34), headBlackMat);
     head.position.set(0, 4.85, 0.06);
     sigGroup.add(head);
@@ -108,7 +219,61 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
     signalUnits.push({ id: sig.id, greenMat, yellowMat, redMat, lastAspect: null });
   }
 
-  // 2. Animated Level Crossings (Železniční přejezdy PZZ)
+  // 2. Readable Czech Speed Limit Signs (Rychlostníky) — after EVERY station & at EVERY speed change (both directions!)
+  const placeSpeedSign = (s: number, dir: 1 | -1, speedKmh: number, isWarning: boolean) => {
+    if (s < 30 || s > spline.lengthM - 30) return;
+    const trackIndex: 0 | 1 = dir === 1 ? 0 : 1;
+    const trackLat = spline.getTrackLateralOffset(trackIndex);
+    const signLat = trackLat + dir * 2.55;
+    const smp = spline.sample(s, signLat);
+    if (smp.structure === 'tunnel') return;
+
+    const sign = createCzechSpeedSign(speedKmh, isWarning, mastGreyMat, headBlackMat, mastWhiteMat, yellowSignMat);
+    sign.position.set(smp.x, smp.y, smp.z);
+    // Face oncoming train (-dir along tangent)
+    sign.rotation.y = Math.atan2(-smp.tx * dir, -smp.tz * dir);
+    group.add(sign);
+  };
+
+  for (const dir of [1, -1] as const) {
+    const placedS: number[] = [];
+    const canPlace = (s: number, minGap = 90) => !placedS.some((p) => Math.abs(p - s) < minGap);
+
+    // A) Speed sign right after every station (announcing line speed for the departing section)
+    for (const st of spline.route.stations) {
+      const postS = st.s + dir * (st.platformLenM * 0.5 + 58);
+      if (postS > 40 && postS < spline.lengthM - 40 && canPlace(postS, 80)) {
+        const spd = spline.sample(postS + dir * 20, 0).maxSpeedKmh;
+        placeSpeedSign(postS, dir, spd, false);
+        placedS.push(postS);
+      }
+    }
+
+    // B) Speed sign at every speed limit transition along the route + yellow warning sign 350 m before drops
+    const pts = spline.route.points;
+    const orderedPts = dir === 1 ? pts : [...pts].reverse();
+    let prevV = orderedPts[0]?.v ?? 80;
+    for (let i = 1; i < orderedPts.length; i++) {
+      const pt = orderedPts[i];
+      if (pt.v !== prevV) {
+        if (canPlace(pt.s, 95)) {
+          placeSpeedSign(pt.s, dir, pt.v, false);
+          placedS.push(pt.s);
+        }
+        // Place yellow Czech warning board (Předvěstník) 350 m ahead when speed drops by >= 20 km/h
+        if (pt.v <= prevV - 20) {
+          const warnS = pt.s - dir * 350;
+          if (warnS > 60 && warnS < spline.lengthM - 60 && canPlace(warnS, 60)) {
+            placeSpeedSign(warnS, dir, pt.v, true);
+            placedS.push(warnS);
+          }
+        }
+        prevV = pt.v;
+      }
+    }
+  }
+
+  // 3. Animated Level Crossings (Železniční přejezdy PZZ)
   const crossDeckMat = new THREE.MeshLambertMaterial({ color: '#6b7078', flatShading: true });
   const barrierRedMat = new THREE.MeshLambertMaterial({ color: '#dc2626', flatShading: true });
   const barrierWhiteMat = new THREE.MeshLambertMaterial({ color: '#f8fafc', flatShading: true });
@@ -120,7 +285,6 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
     crGroup.position.set(smp.x, smp.y, smp.z);
     crGroup.rotation.y = yaw;
 
-    // Concrete/asphalt crossing slab across both tracks
     const deck = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.14, 7.2), crossDeckMat);
     deck.position.set(0, -0.05, 0);
     crGroup.add(deck);
@@ -135,7 +299,6 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
       post.position.set(gx, 0.65, gz);
       crGroup.add(post);
 
-      // St. Andrew's cross (Výstražný kříž)
       const signPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3.1, 6), mastGreyMat);
       signPost.position.set(gx + side * 0.9, 1.55, gz + side * 0.4);
       const x1 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.15, 0.06), barrierRedMat);
@@ -150,7 +313,6 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
       lamp2.position.set(gx + side * 1.1, 2.1, gz + side * 0.4);
       crGroup.add(signPost, x1, x2, lamp1, lamp2);
 
-      // Pivoting barrier arm
       const pivot = new THREE.Group();
       pivot.position.set(gx, 1.1, gz);
       const armLen = 4.6;
@@ -172,7 +334,7 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
     crossingUnits.push({ s: cr.s, armL, armR, lampMatL, lampMatR });
   }
 
-  // 3. Kilometer posts (Kilometrovníky every 250 m) + Speed boards (Rychlostníky)
+  // 4. Kilometer posts (Kilometrovníky every 250 m)
   const kmPostGeo = new THREE.BoxGeometry(0.12, 1.05, 0.42);
   const kmPostMat = new THREE.MeshLambertMaterial({ color: '#e8edf2', flatShading: true });
   const kmCount = Math.floor(spline.lengthM / 250);
@@ -194,38 +356,7 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
   kmMesh.instanceMatrix.needsUpdate = true;
   group.add(kmMesh);
 
-  // Speed limit signposts whenever line speed changes
-  const spdPostMat = new THREE.MeshLambertMaterial({ color: '#facc15', flatShading: true });
-  const spdPoints: { x: number; y: number; z: number; yaw: number }[] = [];
-  let lastV = -1;
-  for (const pt of spline.route.points) {
-    if (pt.v !== lastV && pt.st !== 't' && pt.st !== 'b') {
-      lastV = pt.v;
-      const smp = spline.sample(pt.s, halfSp + 2.9);
-      spdPoints.push({ x: smp.x, y: smp.y, z: smp.z, yaw: Math.atan2(smp.tx, smp.tz) });
-    }
-  }
-  if (spdPoints.length > 0) {
-    const spdBoard = new THREE.InstancedMesh(new THREE.BoxGeometry(0.65, 0.65, 0.08), spdPostMat, spdPoints.length);
-    const spdPole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05, 0.05, 2.2, 5), mastGreyMat, spdPoints.length);
-    for (let i = 0; i < spdPoints.length; i++) {
-      const p = spdPoints[i];
-      dummy.position.set(p.x, p.y + 2.15, p.z);
-      dummy.rotation.set(0, p.yaw, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      spdBoard.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(p.x, p.y + 1.0, p.z);
-      dummy.updateMatrix();
-      spdPole.setMatrixAt(i, dummy.matrix);
-    }
-    spdBoard.instanceMatrix.needsUpdate = true;
-    spdPole.instanceMatrix.needsUpdate = true;
-    group.add(spdBoard, spdPole);
-  }
-
-  // 4. Generic Low-Poly Czech Trackside Trees (Spruce + Deciduous) scattered in 2 km chunks along the corridor!
+  // 5. Generic Low-Poly Czech Trackside Trees (Spruce + Deciduous) scattered in 2.2 km chunks
   const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 3.2, 5);
   const spruceGeo = new THREE.ConeGeometry(2.6, 8.8, 6);
   const decidGeo = new THREE.DodecahedronGeometry(3.2, 0);
@@ -234,7 +365,6 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
   const spruceMat = new THREE.MeshLambertMaterial({ flatShading: true });
   const decidMat = new THREE.MeshLambertMaterial({ flatShading: true });
 
-  // Deterministic PRNG so scenery is consistent every load
   let seed = 42171;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
@@ -251,7 +381,8 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
   const stationMask = spline.route.stations;
   const nearStationOrCrossing = (s: number) =>
     stationMask.some((st) => Math.abs(st.s - s) < st.platformLenM * 0.55 + 35) ||
-    spline.route.crossings.some((cr) => Math.abs(cr.s - s) < 40);
+    spline.route.crossings.some((cr) => Math.abs(cr.s - s) < 40) ||
+    (spline.route.roadOverpasses ?? []).some((ov) => Math.abs(ov.s - s) < 45);
 
   const treeChunkLen = 2200;
   const numTreeChunks = Math.ceil(spline.lengthM / treeChunkLen);
@@ -263,7 +394,6 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
     const spruces: { x: number; y: number; z: number; sc: number; yaw: number; col: THREE.Color }[] = [];
     const decids: { x: number; y: number; z: number; sc: number; yaw: number; col: THREE.Color }[] = [];
 
-    // Urban Prague (first 5 km) has sparser trackside trees; Berounka valley & Český kras is lush!
     const densityStep = s0 < 4800 ? 48 : 22;
 
     for (let s = s0; s < s1; s += densityStep) {
@@ -274,14 +404,13 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
       const treesHere = inStation ? 1 : 4;
       for (let k = 0; k < treesHere; k++) {
         const side = rand() < 0.5 ? -1 : 1;
-        // Strict clearance >= 15 m from track center (26 m near stations) up to 240 m out into valley slopes
         const minLat = inStation ? 28 : 15.5;
         const lat = side * (minLat + Math.pow(rand(), 1.35) * 210);
         const tx = smp.x + smp.rx * lat + (rand() - 0.5) * 18;
         const tz = smp.z + smp.rz * lat + (rand() - 0.5) * 18;
+        if (spline.isNearTunnelPortal(tx, tz, 95)) continue;
         const ty = terrain.sampleRawHeight(tx, tz);
 
-        // Skip river level (avoid trees standing in Vltava / Berounka water!)
         if (ty < smp.y - 3.5 && Math.abs(lat) < 75) continue;
 
         const sc = 0.72 + rand() * 0.75;
@@ -372,8 +501,7 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
         const cu = crossingUnits[i];
         const dist = Math.abs(cu.s - trainS);
         const active = dist < 720;
-        const targetAngle = active ? 0 : 1.35; // 0 = horizontal closed, 1.35 rad = raised open
-        // Smoothly interpolate barrier arm angle (armL extends +Z -> negative X rot raises up; armR extends -Z -> positive X rot raises up)
+        const targetAngle = active ? 0 : 1.35;
         cu.armL.rotation.x += (-targetAngle - cu.armL.rotation.x) * 0.08;
         cu.armR.rotation.x += (targetAngle - cu.armR.rotation.x) * 0.08;
         if (active) {

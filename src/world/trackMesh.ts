@@ -15,7 +15,7 @@ interface SleeperChunk {
 const CHUNK_LEN_M = 1400;
 const RAIL_HALF_GAUGE = 1.435 * 0.5; // 0.7175 m
 
-/** Extrude a 2D cross-section profile [(latOffset, yOffset), ...] along an array of sampled track frames */
+/** Extrude a 2D cross-section profile [(latOffset, yOffset), ...] along sampled track frames */
 function appendExtrudedProfile(
   samples: { x: number; y: number; z: number; rx: number; rz: number }[],
   profile: [number, number][],
@@ -55,12 +55,13 @@ function makeMesh(positions: number[], mat: THREE.Material): THREE.Mesh | null {
 }
 
 /**
- * Textureless low-poly 3D double-track builder with curvature-adaptive smooth arcs:
- * - Curvature-adaptive spline sampling (2.5 m in curves, 10 m on straights) so rails & ballast flow smoothly
- * - Trapezoidal earth embankment (násep) sunk deep into terrain
- * - Dark gravel ballast bed (štěrkové lože) + 4 continuous 3D steel rails (1435 mm gauge)
- * - Bridges (concrete deck, steel trusses, piers) & Tunnels (extended concrete portals, wing walls & dark arch tubes)
- * - Distance-LOD instanced concrete sleepers (pražce) + buffer stops (zarážedla)
+ * Textureless low-poly 3D double-track builder:
+ * - Curvature-adaptive cubic spline sampling (2.5 m in curves, 10 m on straights)
+ * - Trapezoidal earth embankment (násep), dark gravel ballast, 4 continuous 3D steel rails (1435 mm)
+ * - Distinct Major River Truss Bridges (>= 70 m: Vyšehradský most, Mokropecký most) vs Short Concrete Underpass Viaducts (< 70 m)
+ * - 3D Elevated Road Overpasses (silniční nadjezdy) clearing the catenary cleanly
+ * - Solid closed 3D Tunnel Portals with retaining wing walls & earth hillside flanks (zero floating polygons)
+ * - Distance-LOD instanced concrete sleepers & buffer stops
  */
 export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
   const group = new THREE.Group();
@@ -75,10 +76,11 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     flatShading: true,
     side: THREE.DoubleSide,
   });
-  const bridgeConcreteMat = new THREE.MeshLambertMaterial({ color: '#8f959c', flatShading: true, side: THREE.DoubleSide });
-  const bridgeSteelMat = new THREE.MeshLambertMaterial({ color: '#4c5e69', flatShading: true, side: THREE.DoubleSide });
-  const tunnelPortalMat = new THREE.MeshLambertMaterial({ color: '#7a7f84', flatShading: true });
-  const tunnelHillCapMat = new THREE.MeshLambertMaterial({ color: '#596e46', flatShading: true });
+  const bridgeConcreteMat = new THREE.MeshLambertMaterial({ color: '#91979e', flatShading: true, side: THREE.DoubleSide });
+  const bridgeSteelMat = new THREE.MeshLambertMaterial({ color: '#495b66', flatShading: true, side: THREE.DoubleSide });
+  const roadAsphaltMat = new THREE.MeshLambertMaterial({ color: '#4f5660', flatShading: true });
+  const tunnelPortalMat = new THREE.MeshLambertMaterial({ color: '#787e84', flatShading: true });
+  const hillSealMat = new THREE.MeshLambertMaterial({ color: '#657a4f', flatShading: true });
   const tunnelInnerMat = new THREE.MeshLambertMaterial({ color: '#1b1e23', flatShading: true, side: THREE.DoubleSide });
   const sleeperMat = new THREE.MeshLambertMaterial({ color: '#8e8d87', flatShading: true });
   const sleeperGeo = new THREE.BoxGeometry(2.55, 0.14, 0.24);
@@ -99,19 +101,31 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     [4.9, -0.62],
   ];
 
-  const bridgeDeckProfile: [number, number][] = [
-    [-4.8, -1.2],
-    [-4.8, 0.45],
-    [-4.45, 0.45],
+  const majorBridgeDeckProfile: [number, number][] = [
+    [-4.85, -1.35],
+    [-4.85, 0.55],
+    [-4.45, 0.55],
     [-4.45, -0.2],
     [4.45, -0.2],
-    [4.45, 0.45],
-    [4.8, 0.45],
-    [4.8, -1.2],
-    [-4.8, -1.2],
+    [4.45, 0.55],
+    [4.85, 0.55],
+    [4.85, -1.35],
+    [-4.85, -1.35],
   ];
 
-  // Tunnel arch inner shell (clears 5.5 m overhead wire cleanly -> 7.3 m crown)
+  // Clean low-profile concrete/plate-girder deck for short road/stream underpasses (< 70 m)
+  const shortBridgeDeckProfile: [number, number][] = [
+    [-4.9, -1.25],
+    [-4.9, 1.05],
+    [-4.45, 1.05],
+    [-4.45, -0.2],
+    [4.45, -0.2],
+    [4.45, 1.05],
+    [4.9, 1.05],
+    [4.9, -1.25],
+    [-4.9, -1.25],
+  ];
+
   const tunnelArchProfile: [number, number][] = [
     [-5.3, -0.5],
     [-5.3, 3.6],
@@ -122,15 +136,6 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     [4.2, 6.0],
     [5.3, 3.6],
     [5.3, -0.5],
-  ];
-
-  // Solid outer hill-seal cap around tunnel portals & shallow bores so punched terrain never shows sky gaps!
-  const tunnelOuterMantleProfile: [number, number][] = [
-    [-46.0, -4.0],
-    [-10.0, 8.6],
-    [0.0, 11.2],
-    [10.0, 8.6],
-    [46.0, -4.0],
   ];
 
   const railProfileFor = (latCenter: number): [number, number][] => [
@@ -147,17 +152,34 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     halfSp + RAIL_HALF_GAUGE,
   ];
 
+  // Precompute contiguous bridge span lengths so we distinguish Major River Truss Bridges vs Short Viaducts
+  const bridgeSpans: { s0: number; s1: number; len: number }[] = [];
+  {
+    const pts = spline.route.points;
+    let bi = 0;
+    while (bi < pts.length) {
+      if (pts[bi].st === 'b') {
+        const s0 = pts[bi].s;
+        let be = bi;
+        while (be < pts.length - 1 && pts[be + 1].st === 'b') be++;
+        const s1 = pts[be].s;
+        bridgeSpans.push({ s0, s1, len: s1 - s0 });
+        bi = be + 1;
+      } else {
+        bi++;
+      }
+    }
+  }
+  const isMajorBridgeAt = (s: number) => bridgeSpans.some((b) => b.len >= 70 && s >= b.s0 - 5 && s <= b.s1 + 5);
+
   const totalLen = spline.lengthM;
   const numChunks = Math.ceil(totalLen / CHUNK_LEN_M);
   const dummy = new THREE.Object3D();
-
   const pierCoords: { x: number; y: number; z: number; yaw: number }[] = [];
 
   for (let c = 0; c < numChunks; c++) {
     const sStart = c * CHUNK_LEN_M;
     const sEnd = Math.min(totalLen, (c + 1) * CHUNK_LEN_M);
-
-    // Curvature-adaptive smooth sampling: silky 2.5 m steps in curves, efficient 10 m on straights!
     const runSamples = spline.sampleAdaptiveRange(sStart, sEnd, 2.5, 10);
 
     const embPos: number[] = [];
@@ -166,7 +188,6 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     const bridgePos: number[] = [];
     const trussPos: number[] = [];
     const tunnelPos: number[] = [];
-    const mantlePos: number[] = [];
 
     for (const rOff of railOffsets) {
       appendExtrudedProfile(runSamples, railProfileFor(rOff), railPos);
@@ -181,38 +202,44 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
       const slice = runSamples.slice(idx, endIdx + 1);
 
       if (st === 'bridge') {
-        appendExtrudedProfile(slice, bridgeDeckProfile, bridgePos);
-        appendExtrudedProfile(
-          slice,
-          [
-            [-4.65, 3.2],
-            [-4.65, 3.65],
-            [-4.35, 3.65],
-            [-4.35, 3.2],
-          ],
-          trussPos,
-        );
-        appendExtrudedProfile(
-          slice,
-          [
-            [4.35, 3.2],
-            [4.35, 3.65],
-            [4.65, 3.65],
-            [4.65, 3.2],
-          ],
-          trussPos,
-        );
-        let lastPierS = -999;
-        for (let k = 1; k < slice.length - 1; k++) {
-          const p = slice[k];
-          if (p.s - lastPierS >= 34) {
-            lastPierS = p.s;
-            pierCoords.push({ x: p.x, y: p.y, z: p.z, yaw: Math.atan2(p.tx, p.tz) });
+        const midS = (slice[0].s + slice[slice.length - 1].s) * 0.5;
+        if (isMajorBridgeAt(midS)) {
+          // Major river bridge (Vyšehradský most / Mokropecký most): riveted steel truss + concrete piers
+          appendExtrudedProfile(slice, majorBridgeDeckProfile, bridgePos);
+          appendExtrudedProfile(
+            slice,
+            [
+              [-4.7, 3.25],
+              [-4.7, 3.7],
+              [-4.35, 3.7],
+              [-4.35, 3.25],
+            ],
+            trussPos,
+          );
+          appendExtrudedProfile(
+            slice,
+            [
+              [4.35, 3.25],
+              [4.35, 3.7],
+              [4.7, 3.7],
+              [4.7, 3.25],
+            ],
+            trussPos,
+          );
+          let lastPierS = -999;
+          for (let k = 1; k < slice.length - 1; k++) {
+            const p = slice[k];
+            if (p.s - lastPierS >= 36) {
+              lastPierS = p.s;
+              pierCoords.push({ x: p.x, y: p.y, z: p.z, yaw: Math.atan2(p.tx, p.tz) });
+            }
           }
+        } else {
+          // Short road/creek underpass bridge: sleek concrete plate-girder span (no central pier blocking road!)
+          appendExtrudedProfile(slice, shortBridgeDeckProfile, bridgePos);
         }
       } else if (st === 'tunnel') {
         appendExtrudedProfile(slice, tunnelArchProfile, tunnelPos);
-        appendExtrudedProfile(slice, tunnelOuterMantleProfile, mantlePos);
       } else {
         appendExtrudedProfile(slice, embankmentProfile, embPos);
       }
@@ -227,17 +254,15 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     const mBridge = makeMesh(bridgePos, bridgeConcreteMat);
     const mTruss = makeMesh(trussPos, bridgeSteelMat);
     const mTun = makeMesh(tunnelPos, tunnelInnerMat);
-    const mMantle = makeMesh(mantlePos, tunnelHillCapMat);
     if (mEmb) chunkGroup.add(mEmb);
     if (mBal) chunkGroup.add(mBal);
     if (mRail) chunkGroup.add(mRail);
     if (mBridge) chunkGroup.add(mBridge);
     if (mTruss) chunkGroup.add(mTruss);
     if (mTun) chunkGroup.add(mTun);
-    if (mMantle) chunkGroup.add(mMantle);
     group.add(chunkGroup);
 
-    // Instanced concrete sleepers along smooth cubic spline
+    // Instanced concrete sleepers
     const sleeperStep = 0.8;
     const perTrack = Math.floor((sEnd - sStart) / sleeperStep);
     const totalSleepers = perTrack * 2;
@@ -266,11 +291,29 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     }
   }
 
-  // Instanced bridge piers + truss verticals
+  // Solid concrete bridge abutments (opěry) at both ends of every railway bridge
+  const abutGeo = new THREE.BoxGeometry(10.8, 9.0, 4.2);
+  const abutMesh = new THREE.InstancedMesh(abutGeo, bridgeConcreteMat, bridgeSpans.length * 2);
+  let abK = 0;
+  for (const br of bridgeSpans) {
+    for (const sEnd of [br.s0, br.s1]) {
+      const smp = spline.sample(sEnd, 0);
+      dummy.position.set(smp.x, smp.y - 5.2, smp.z);
+      dummy.rotation.set(0, Math.atan2(smp.tx, smp.tz), 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      abutMesh.setMatrixAt(abK++, dummy.matrix);
+    }
+  }
+  abutMesh.count = abK;
+  abutMesh.instanceMatrix.needsUpdate = true;
+  group.add(abutMesh);
+
+  // Instanced piers + truss verticals for major river bridges
   if (pierCoords.length > 0) {
-    const pierGeo = new THREE.BoxGeometry(8.6, 18, 2.2);
+    const pierGeo = new THREE.BoxGeometry(8.8, 18, 2.2);
     const pierMesh = new THREE.InstancedMesh(pierGeo, bridgeConcreteMat, pierCoords.length);
-    const strutGeo = new THREE.BoxGeometry(0.32, 3.5, 0.32);
+    const strutGeo = new THREE.BoxGeometry(0.32, 3.6, 0.32);
     const strutMesh = new THREE.InstancedMesh(strutGeo, bridgeSteelMat, pierCoords.length * 4);
     let sk = 0;
     for (let i = 0; i < pierCoords.length; i++) {
@@ -297,38 +340,131 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     group.add(pierMesh, strutMesh);
   }
 
-  // Concrete tunnel portals + wide retaining wing walls sealing the safe-zone approach cutting cleanly!
+  // 3D Elevated Road Overpasses (silniční nadjezdy nad tratí, clearing catenary cleanly at +7.45 m!)
+  for (const ov of spline.route.roadOverpasses ?? []) {
+    const smp = spline.sample(ov.s, 0);
+    const ovGroup = new THREE.Group();
+    ovGroup.position.set(smp.x, smp.y, smp.z);
+    // Align bridge deck with actual road direction (clamped near perpendicular if very acute)
+    const trackYaw = Math.atan2(smp.tx, smp.tz);
+    const roadYaw = Math.atan2(Math.cos(ov.roadAngleRad), Math.sin(ov.roadAngleRad));
+    let relAngle = roadYaw - trackYaw;
+    while (relAngle > Math.PI * 0.5) relAngle -= Math.PI;
+    while (relAngle < -Math.PI * 0.5) relAngle += Math.PI;
+    // Keep bridge angle at least 42 deg from track so piers sit comfortably outside double track
+    if (Math.abs(relAngle) < 0.72) relAngle = relAngle >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+    ovGroup.rotation.y = trackYaw + relAngle;
+
+    const spanLen = 28;
+    const deckY = 7.45; // bottom at +6.95 m, cleanly above 5.5-6.7 m catenary!
+    const w = ov.widthM;
+
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(w, 0.95, spanLen), bridgeConcreteMat);
+    deck.position.set(0, deckY, 0);
+    const asphalt = new THREE.Mesh(new THREE.BoxGeometry(w - 0.9, 0.12, spanLen + 0.2), roadAsphaltMat);
+    asphalt.position.set(0, deckY + 0.52, 0);
+    const railL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.95, spanLen), bridgeConcreteMat);
+    railL.position.set(-w * 0.5 + 0.25, deckY + 0.9, 0);
+    const railR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.95, spanLen), bridgeConcreteMat);
+    railR.position.set(w * 0.5 - 0.25, deckY + 0.9, 0);
+
+    // Outer concrete bridge piers on both sides of the double track + sloped road approach ramps
+    for (const endSign of [-1, 1]) {
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(w - 0.8, 12.0, 2.4), bridgeConcreteMat);
+      pier.position.set(0, deckY - 6.3, endSign * (spanLen * 0.5 - 1.2));
+      ovGroup.add(pier);
+
+      // Sloped approach ramp descending smoothly into surrounding ground (asphalt flush on ramp!)
+      const rampLen = 46;
+      const rampGroup = new THREE.Group();
+      rampGroup.position.set(0, deckY - 0.1, endSign * (spanLen * 0.5));
+      rampGroup.rotation.x = endSign * 0.17;
+      const rampBody = new THREE.Mesh(new THREE.BoxGeometry(w + 2.6, 10.5, rampLen), embMat);
+      rampBody.position.set(0, -5.25, endSign * (rampLen * 0.5));
+      const rampRoad = new THREE.Mesh(new THREE.BoxGeometry(w - 0.9, 0.16, rampLen), roadAsphaltMat);
+      rampRoad.position.set(0, 0.08, endSign * (rampLen * 0.5));
+      rampGroup.add(rampBody, rampRoad);
+      ovGroup.add(rampGroup);
+    }
+
+    ovGroup.add(deck, asphalt, railL, railR);
+    group.add(ovGroup);
+  }
+
+  // Solid, closed 3D Tunnel Portals + naturally sloped hillside blocks (zero sky slits, zero floating polygons!)
   for (const pt of spline.tunnelPortals) {
     const portal = new THREE.Group();
     portal.position.set(pt.x, pt.y, pt.z);
     portal.rotation.y = Math.atan2(pt.tx, pt.tz);
 
-    // Main stone/concrete headwall framing the double-track arch opening (clear width 10.6 m, height 7.4 m)
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(6.5, 13.0, 3.2), tunnelPortalMat);
-    leftWall.position.set(-8.55, 5.2, 0);
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(6.5, 13.0, 3.2), tunnelPortalMat);
-    rightWall.position.set(8.55, 5.2, 0);
-    const topBeam = new THREE.Mesh(new THREE.BoxGeometry(23.6, 4.5, 3.2), tunnelPortalMat);
-    topBeam.position.set(0, 9.55, 0);
+    const outDir = pt.isEntry ? -1 : 1; // direction toward open track
+    const inDir = -outDir;              // direction into tunnel hill
 
-    // Retaining cutting wing walls extending outward along the approach cutting (prevents seeing under terrain seam)
-    const outDir = pt.isEntry ? -1 : 1;
-    const wingL = new THREE.Mesh(new THREE.BoxGeometry(2.2, 8.2, 34), tunnelPortalMat);
-    wingL.position.set(-8.6, 2.8, outDir * 17);
-    wingL.rotation.y = outDir * 0.16;
-    const wingR = new THREE.Mesh(new THREE.BoxGeometry(2.2, 8.2, 34), tunnelPortalMat);
-    wingR.position.set(8.6, 2.8, outDir * 17);
-    wingR.rotation.y = -outDir * 0.16;
+    // 1. Concrete portal headwall + inner collar sleeve sealing the arch transition completely (zero sky gaps!)
+    const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(6.4, 13.0, 5.2), tunnelPortalMat);
+    leftPillar.position.set(-8.35, 5.2, inDir * 1.2);
+    const rightPillar = new THREE.Mesh(new THREE.BoxGeometry(6.4, 13.0, 5.2), tunnelPortalMat);
+    rightPillar.position.set(8.35, 5.2, inDir * 1.2);
+    // Bottom of lintel sits at y = 6.95 m (clears 5.5 m catenary by 1.45 m, overlaps 7.35 m tunnel arch crown!)
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(23.1, 6.2, 5.2), tunnelPortalMat);
+    lintel.position.set(0, 10.05, inDir * 1.2);
 
-    // Grounded cutting floor apron extending 45 m outside the portal
-    const apron = new THREE.Mesh(new THREE.BoxGeometry(58, 1.8, 52), embMat);
-    apron.position.set(0, -1.65, outDir * 24);
+    // Upper-left & upper-right concrete arch spandrel wedges closing the curved arch corners seamlessly
+    const spandrelL = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.2, 5.2), tunnelPortalMat);
+    spandrelL.position.set(-4.9, 6.9, inDir * 1.2);
+    spandrelL.rotation.z = 0.72;
+    const spandrelR = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3.2, 5.2), tunnelPortalMat);
+    spandrelR.position.set(4.9, 6.9, inDir * 1.2);
+    spandrelR.rotation.z = -0.72;
 
-    portal.add(leftWall, rightWall, topBeam, wingL, wingR, apron);
+    // Short dark inner collar extending 10 m inside portal so curved arch meets flat portal with 0 mm gap
+    const collarL = new THREE.Mesh(new THREE.BoxGeometry(0.6, 7.6, 12), tunnelInnerMat);
+    collarL.position.set(-5.3, 3.6, inDir * 5);
+    const collarR = new THREE.Mesh(new THREE.BoxGeometry(0.6, 7.6, 12), tunnelInnerMat);
+    collarR.position.set(5.3, 3.6, inDir * 5);
+    const collarTop = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.8, 12), tunnelInnerMat);
+    collarTop.position.set(0, 7.35, inDir * 5);
+
+    // 2. Concrete approach retaining walls flanking the open cutting
+    const wingL = new THREE.Mesh(new THREE.BoxGeometry(2.2, 6.6, 44), tunnelPortalMat);
+    wingL.position.set(-8.6, 2.2, outDir * 22);
+    wingL.rotation.y = outDir * 0.14;
+    const wingR = new THREE.Mesh(new THREE.BoxGeometry(2.2, 6.6, 44), tunnelPortalMat);
+    wingR.position.set(8.6, 2.2, outDir * 22);
+    wingR.rotation.y = -outDir * 0.14;
+
+    // 3. Naturally sloped earth hillside flanks + solid hill crown seamlessly overlapping surrounding DEM terrain
+    const hillLeft = new THREE.Mesh(new THREE.BoxGeometry(72, 22, 118), hillSealMat);
+    hillLeft.position.set(-45, 2.5, inDir * 20);
+    hillLeft.rotation.z = -0.22;
+    const hillRight = new THREE.Mesh(new THREE.BoxGeometry(72, 22, 118), hillSealMat);
+    hillRight.position.set(45, 2.5, inDir * 20);
+    hillRight.rotation.z = 0.22;
+    const hillCrown = new THREE.Mesh(new THREE.BoxGeometry(150, 9.0, 92), hillSealMat);
+    hillCrown.position.set(0, 14.5, inDir * 48);
+    const cuttingFloor = new THREE.Mesh(new THREE.BoxGeometry(140, 2.4, 88), embMat);
+    cuttingFloor.position.set(0, -1.9, outDir * 36);
+
+    portal.add(
+      leftPillar,
+      rightPillar,
+      lintel,
+      spandrelL,
+      spandrelR,
+      collarL,
+      collarR,
+      collarTop,
+      wingL,
+      wingR,
+      hillLeft,
+      hillRight,
+      hillCrown,
+      cuttingFloor,
+    );
     group.add(portal);
   }
 
-  // Buffer stops (zarážedla) at both terminals (Praha hl.n. & Beroun)
+  // Buffer stops (zarážedla) at both terminals
   const bufRedMat = new THREE.MeshLambertMaterial({ color: '#c83228', flatShading: true });
   const bufWhiteMat = new THREE.MeshLambertMaterial({ color: '#eef2f6', flatShading: true });
   for (const sEnd of [6, totalLen - 6]) {

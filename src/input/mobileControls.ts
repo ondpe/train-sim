@@ -15,9 +15,7 @@ export interface MobileTrainCallbacks {
 }
 
 /**
- * Clean touch-screen cab desk overlay for phones & tablets:
- * - Left: vertical combined Traction / Brake master controller slider (+100% .. 0 .. -100%)
- * - Right: quick buttons for Doors, Horn, ARR, Camera, Emergency Brake
+ * Clean touch-screen cab desk overlay with stepped notches (-4..+4, 0 = HOLD speed)
  */
 export class MobileTrainController {
   private readonly controls: TrainControls;
@@ -40,11 +38,11 @@ export class MobileTrainController {
     this.root.innerHTML = `
       <div class="mob-panel mob-left">
         <div class="mob-slider-wrap">
-          <span class="mob-lbl">TAH / BRZDA</span>
-          <input id="mob-lever" class="mob-vslider" type="range" min="-100" max="100" step="2" value="0" />
-          <span id="mob-lever-val" class="mob-val">0%</span>
+          <span class="mob-lbl">STUPEŇ (-4..+4)</span>
+          <input id="mob-lever" class="mob-vslider" type="range" min="-4" max="4" step="1" value="0" />
+          <span id="mob-lever-val" class="mob-val">0 HOLD</span>
         </div>
-        <button id="mob-coast" class="mob-btn">Výběh</button>
+        <button id="mob-hold" class="mob-btn">0 Držet</button>
       </div>
       <div class="mob-panel mob-right">
         <button id="mob-doors" class="mob-btn">Dveře</button>
@@ -63,13 +61,11 @@ export class MobileTrainController {
 
     this.leverInput.addEventListener('input', () => {
       this.callbacks.onEnableAudio();
-      this.controls.state.arrEnabled = false;
-      this.controls.state.lever = Number(this.leverInput.value) / 100;
+      this.controls.setNotch(Number(this.leverInput.value));
     });
 
-    (this.root.querySelector('#mob-coast') as HTMLButtonElement).addEventListener('click', () => {
-      this.controls.state.arrEnabled = false;
-      this.controls.state.lever = 0;
+    (this.root.querySelector('#mob-hold') as HTMLButtonElement).addEventListener('click', () => {
+      this.controls.setNotch(0);
     });
 
     this.doorsBtn.addEventListener('click', () => {
@@ -111,11 +107,11 @@ export class MobileTrainController {
 
   syncUi(): void {
     if (!this.enabled) return;
-    const pct = Math.round(this.controls.state.lever * 100);
+    const n = this.controls.state.notch;
     if (document.activeElement !== this.leverInput) {
-      this.leverInput.value = String(pct);
+      this.leverInput.value = String(n);
     }
-    this.leverLabel.textContent = pct > 0 ? `+${pct}%` : `${pct}%`;
+    this.leverLabel.textContent = n === 0 ? `0 (${this.controls.state.holdSpeedKmh})` : n > 0 ? `+${n}` : String(n);
     this.doorsBtn.classList.toggle('active', this.controls.state.doorsOpen);
     this.arrBtn.classList.toggle('active', this.controls.state.arrEnabled);
   }

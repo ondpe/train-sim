@@ -59,7 +59,25 @@ export function appendSmoothRibbon(
   smoothIters = 1,
   minSegM = 3,
 ): void {
-  const pts = smoothIters > 0 ? smoothPolyline(flat, smoothIters, minSegM) : flat;
+  const smoothed = smoothIters > 0 ? smoothPolyline(flat, smoothIters, minSegM) : flat;
+  const rawCount = Math.floor(smoothed.length / 2);
+  if (rawCount < 2) return;
+
+  // Subdivide any long straight segment (> 26 m) so the ribbon hugs valleys/hills instead of floating as a chord!
+  const maxStepM = 26;
+  const pts: number[] = [smoothed[0], smoothed[1]];
+  for (let i = 0; i < rawCount - 1; i++) {
+    const ax = smoothed[i * 2];
+    const az = smoothed[i * 2 + 1];
+    const bx = smoothed[(i + 1) * 2];
+    const bz = smoothed[(i + 1) * 2 + 1];
+    const d = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(1, Math.ceil(d / maxStepM));
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      pts.push(ax + (bx - ax) * t, az + (bz - az) * t);
+    }
+  }
   const count = Math.floor(pts.length / 2);
   if (count < 2) return;
 

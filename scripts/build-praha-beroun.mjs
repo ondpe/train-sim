@@ -587,22 +587,27 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
     pts[i].rawY = sampleTerrarium(lat, lon);
   }
 
-  // 1. Interpolate elevation through tunnels & bridges linearly between portals/abutments
+  // 1. Interpolate elevation smoothly through tunnels & bridges (no artificial humps on short bridges!)
   const y = pts.map((p) => p.rawY);
+  const bridgeSpans = [];
+  const tunnelSpans = [];
   let i = 0;
   while (i < pts.length) {
     if (pts[i].structure === 'tunnel' || pts[i].structure === 'bridge') {
       const kind = pts[i].structure;
       const start = Math.max(0, i - 1);
       let end = i;
-      while (end < pts.length - 1 && pts[end].structure === kind) end++;
-      const y0 = y[start] + (kind === 'bridge' ? 5.5 : 0);
-      const y1 = y[end] + (kind === 'bridge' ? 5.5 : 0);
-      const baseBump = kind === 'bridge' ? 2.5 : 0;
+      while (end < pts.length - 1 && pts[end + 1].structure === kind) end++;
+      const spanLen = pts[end].s - pts[start].s;
+      if (kind === 'bridge') bridgeSpans.push({ start, end, s0: pts[start].s, s1: pts[end].s, len: spanLen });
+      else tunnelSpans.push({ start, end, s0: pts[start].s, s1: pts[end].s, len: spanLen });
+
+      const lift = kind === 'bridge' ? (spanLen >= 70 ? 4.8 : 0.8) : 0;
+      const y0 = y[start] + lift;
+      const y1 = y[end] + lift;
       for (let k = start; k <= end; k++) {
         const t = end > start ? (k - start) / (end - start) : 0;
-        const arch = Math.sin(t * Math.PI) * baseBump;
-        y[k] = y0 + (y1 - y0) * t + arch;
+        y[k] = y0 + (y1 - y0) * t;
       }
       i = end + 1;
     } else {
@@ -610,7 +615,7 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
     }
   }
 
-  // 2. Smooth vertical profile (Gaussian-like passes) & enforce realistic railway max grade (14 permille)
+  // 2. Smooth vertical profile (Gaussian passes) & enforce realistic railway max grade (13 permille)
   let smoothY = [...y];
   for (let iter = 0; iter < 35; iter++) {
     const next = [...smoothY];
@@ -620,34 +625,35 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
     smoothY = next;
   }
 
-  // Clamp grade between adjacent samples to <= 0.014 (14 permille)
   for (let pass = 0; pass < 8; pass++) {
     for (let k = 1; k < smoothY.length; k++) {
       const ds = Math.max(1, pts[k].s - pts[k - 1].s);
-      const maxDy = ds * 0.014;
+      const maxDy = ds * 0.013;
       const dy = smoothY[k] - smoothY[k - 1];
       if (dy > maxDy) smoothY[k] = smoothY[k - 1] + maxDy;
       else if (dy < -maxDy) smoothY[k] = smoothY[k - 1] - maxDy;
     }
     for (let k = smoothY.length - 2; k >= 0; k--) {
       const ds = Math.max(1, pts[k + 1].s - pts[k].s);
-      const maxDy = ds * 0.014;
+      const maxDy = ds * 0.013;
       const dy = smoothY[k] - smoothY[k + 1];
       if (dy > maxDy) smoothY[k] = smoothY[k + 1] + maxDy;
       else if (dy < -maxDy) smoothY[k] = smoothY[k + 1] - maxDy;
     }
   }
 
-  // Raise rail top slightly (~1.2 m) above valley floor on ground sections so embankment is cleanly visible
+  // Raise rail top slightly (~1.1 m) above valley floor on open sections so embankment is cleanly visible
   for (let k = 0; k < pts.length; k++) {
     pts[k].y = smoothY[k] + (pts[k].structure === 'tunnel' ? 0 : 1.1);
   }
 
-  // 3. Grade DEM terrain gently under ground/embankment sections (NOT tunnels or bridges!)
-  // Target ground elevation under embankment is `railY - 1.15 m` within 55 m, blending out to 240 m.
+  // 3. Grade DEM terrain cleanly:
+  //    - Ground/embankment sections: blend terrain smoothly to railY - 1.25 m
+  //    - Railway bridges (river & underpasses): depress terrain underneath to railY - 6.2 m so river/road clears deck!
+  //    - Tunnel interiors (inset >= 45 m from portal): keep terrain strictly ABOVE tunnel crown (railY + 14.5 m)
   const weightSum = new Float32Array(GRID_X * GRID_Z);
   const targetSum = new Float32Array(GRID_X * GRID_Z);
-  const maxR = 230;
+  const maxR = 220;
   const innerR = 52;
 
   for (let k = 0; k < pts.length; k += 2) {
@@ -684,30 +690,38 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
     }
   }
 
-  // 4. Tunnel safe-zone overburden: keep terrain surface strictly ABOVE tunnel roof (railY + 13m)
-  //    along tunnel interiors (inset 50 m from portals) so terrain/road/urban polygons never dip into the tunnel tube!
-  const tunnelSpans = [];
-  let ti = 0;
-  while (ti < pts.length) {
-    if (pts[ti].structure === 'tunnel') {
-      const s0 = pts[ti].s;
-      let te = ti;
-      while (te < pts.length - 1 && pts[te + 1].structure === 'tunnel') te++;
-      tunnelSpans.push([s0, pts[te].s]);
-      ti = te + 1;
-    } else {
-      ti++;
+  // Depress terrain cleanly below railway bridges (so rivers & road underpasses never clip into bridge girders!)
+  for (const br of bridgeSpans) {
+    const depDepth = br.len >= 70 ? 6.8 : 5.4;
+    const rad = br.len >= 70 ? 90 : 48;
+    for (let k = br.start; k <= br.end; k++) {
+      const p = pts[k];
+      const maxUnderY = p.y - depDepth;
+      const ixMin = Math.max(0, Math.floor((p.x - rad + HALF_SIZE_X) / stepX));
+      const ixMax = Math.min(GRID_X - 1, Math.ceil((p.x + rad + HALF_SIZE_X) / stepX));
+      const izMin = Math.max(0, Math.floor((p.z - rad + HALF_SIZE_Z) / stepZ));
+      const izMax = Math.min(GRID_Z - 1, Math.ceil((p.z + rad + HALF_SIZE_Z) / stepZ));
+      for (let iz = izMin; iz <= izMax; iz++) {
+        const gz = -HALF_SIZE_Z + iz * stepZ;
+        for (let ix = ixMin; ix <= ixMax; ix++) {
+          const gx = -HALF_SIZE_X + ix * stepX;
+          if (Math.hypot(gx - p.x, gz - p.z) <= rad) {
+            const idx = iz * GRID_X + ix;
+            if (heights[idx] > maxUnderY) heights[idx] = maxUnderY;
+          }
+        }
+      }
     }
   }
 
+  // Tunnel safe-zone overburden: keep terrain strictly ABOVE tunnel roof (+14.5 m) along tunnel core
   for (let k = 0; k < pts.length; k++) {
     const p = pts[k];
     if (p.structure !== 'tunnel') continue;
-    // Stay inset 45 m from portal mouths so portal cutting stays open
-    const insideCore = tunnelSpans.some(([s0, s1]) => p.s >= s0 + 45 && p.s <= s1 - 45);
+    const insideCore = tunnelSpans.some((ts) => p.s >= ts.s0 + 35 && p.s <= ts.s1 - 35);
     if (!insideCore) continue;
-    const minRoofY = p.y + 13.0;
-    const rad = 95;
+    const minRoofY = p.y + 14.5;
+    const rad = 110;
     const ixMin = Math.max(0, Math.floor((p.x - rad + HALF_SIZE_X) / stepX));
     const ixMax = Math.min(GRID_X - 1, Math.ceil((p.x + rad + HALF_SIZE_X) / stepX));
     const izMin = Math.max(0, Math.floor((p.z - rad + HALF_SIZE_Z) / stepZ));
@@ -844,6 +858,9 @@ async function main() {
         }
 
         if (cls === 'motorway' || cls === 'trunk' || cls === 'primary' || cls === 'secondary' || cls === 'tertiary') {
+          // Never render underground road tunnels (e.g. Mrázovka / Zlíchovský tunel) on top of terrain!
+          if (brunnel === 'tunnel') continue;
+          const layerNum = Number(feat.properties.layer) || 0;
           for (const line of geom) {
             if (!line || line.length < 2) continue;
             const pts = [];
@@ -857,7 +874,7 @@ async function main() {
             for (const [px, pz] of simp) flat.push(Math.round(px), Math.round(pz));
             const c =
               cls === 'motorway' ? 'm' : cls === 'trunk' ? 't' : cls === 'primary' ? 'p' : 's';
-            roads.push({ c, p: flat });
+            roads.push({ c, p: flat, b: brunnel === 'bridge' ? 1 : 0, l: layerNum });
           }
         }
       }
@@ -989,7 +1006,25 @@ async function main() {
   assignSpeedLimits(trackPts);
   console.log(`Extracted Line 171 centerline: ${(totalLenM / 1000).toFixed(2)} km (${trackPts.length} spline points)`);
 
-  // 4. Filter 3D buildings: remove buildings overlapping the railway tracks (< 18 m from centerline), prioritize near corridor
+  // Identify tunnel portals so buildings & roads never float near portal cuttings
+  const tunnelPortalsXZ = [];
+  for (let i = 0; i < trackPts.length; i++) {
+    if (trackPts[i].structure === 'tunnel') {
+      if (i === 0 || trackPts[i - 1].structure !== 'tunnel') tunnelPortalsXZ.push([trackPts[i].x, trackPts[i].z]);
+      if (i === trackPts.length - 1 || trackPts[i + 1].structure !== 'tunnel') {
+        tunnelPortalsXZ.push([trackPts[i].x, trackPts[i].z]);
+      }
+    }
+  }
+  const nearTunnelPortal = (x, z, rad = 85) => {
+    const r2 = rad * rad;
+    for (const [px, pz] of tunnelPortalsXZ) {
+      if ((x - px) ** 2 + (z - pz) ** 2 < r2) return true;
+    }
+    return false;
+  };
+
+  // 4. Filter 3D buildings: keep tracks, stations, AND tunnel portals completely clear of OSM boxes
   const distToTrackSq = (x, z) => {
     let best = Infinity;
     for (let i = 0; i < trackPts.length; i += 2) {
@@ -1003,9 +1038,10 @@ async function main() {
 
   const keptBuildings = [];
   for (const b of rawBuildings) {
+    if (nearTunnelPortal(b.cx, b.cz, 95)) continue;
     const d2 = distToTrackSq(b.cx, b.cz);
-    if (d2 < 24 * 24) continue; // Keep tracks & stations completely clear of OSM boxes
-    if (d2 > 2200 * 2200) continue; // Focus on visible corridor
+    if (d2 < 26 * 26) continue;
+    if (d2 > 2200 * 2200) continue;
     const distM = Math.sqrt(d2);
     const baseY = sampleGrid(heights, stepX, stepZ, b.cx, b.cz);
     const score = b.footprint * 0.35 + b.h * b.h * 5 + Math.max(0, 1200 - distM) * 2.5;
@@ -1100,7 +1136,6 @@ async function main() {
       }
     }
     const p = trackPts[bestIdx];
-    // Keep terminals slightly inset from track ends so full 80m train + buffer fits comfortably
     let s = p.s;
     if (wp.id === 'praha_hln') s = Math.max(150, s);
     if (wp.id === 'beroun') s = Math.min(totalLenM - 150, s);
@@ -1120,9 +1155,20 @@ async function main() {
   }
   stations.sort((a, b) => a.s - b.s);
 
-  // 7. Detect level crossings where roads cross ground-level railway segments (outside bridges/tunnels & stations)
+  // 7. Logical real-world grade separation for every road crossing Line 171:
+  //    a) Road is bridge / layer > 0 / motorway / trunk -> 3D Road Overpass (nadjezd nad tratí) & clip ground ribbon
+  //    b) Rail is bridge (or within 100 m of rail bridge) -> Road passes UNDER rail bridge (NO level crossing!)
+  //    c) Rail is tunnel -> Road stays on surface hill above tunnel (NO level crossing!)
+  //    d) Ground-level secondary/primary road crossing open ground track -> True Level Crossing (PZZ)!
   const crossings = [];
+  const roadOverpasses = [];
   const nearStation = (s) => stations.some((st) => Math.abs(st.s - s) < 260);
+  const nearRailBridgeOrTunnel = (s) => {
+    for (const p of trackPts) {
+      if ((p.structure === 'bridge' || p.structure === 'tunnel') && Math.abs(p.s - s) < 120) return true;
+    }
+    return false;
+  };
   const segIntersect = (ax, az, bx, bz, cx, cz, dx, dz) => {
     const rX = bx - ax, rZ = bz - az;
     const sX = dx - cx, sZ = dz - cz;
@@ -1131,29 +1177,74 @@ async function main() {
     const u = ((cx - ax) * rZ - (cz - az) * rX) / denom;
     const t = ((cx - ax) * sZ - (cz - az) * sX) / denom;
     if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
-      return { t, roadAngle: Math.atan2(sZ, sX) };
+      return { t, roadAngle: Math.atan2(sZ, sX), ix: ax + t * rX, iz: az + t * rZ };
     }
     return null;
   };
 
+  const overpassPtsXZ = [];
   for (const rd of roads) {
-    if (rd.c === 'r' || rd.c === 'm') continue; // motorways are grade-separated
+    if (rd.c === 'r') continue;
     const p = rd.p;
+    const isElevatedRoad = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't';
     for (let j = 0; j < p.length - 2; j += 2) {
       const cx = p[j], cz = p[j + 1], dx = p[j + 2], dz = p[j + 3];
       for (let i = 0; i < trackPts.length - 1; i++) {
-        if (trackPts[i].structure === 'bridge' || trackPts[i].structure === 'tunnel') continue;
+        if (trackPts[i].structure === 'tunnel') continue;
         const hit = segIntersect(trackPts[i].x, trackPts[i].z, trackPts[i + 1].x, trackPts[i + 1].z, cx, cz, dx, dz);
-        if (hit) {
-          const s = trackPts[i].s + hit.t * (trackPts[i + 1].s - trackPts[i].s);
-          if (s > 1500 && s < totalLenM - 800 && !nearStation(s) && !crossings.some((cr) => Math.abs(cr.s - s) < 420)) {
-            crossings.push({ s: Math.round(s), roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000 });
+        if (!hit) continue;
+        const s = trackPts[i].s + hit.t * (trackPts[i + 1].s - trackPts[i].s);
+
+        if (isElevatedRoad) {
+          if (
+            s > 180 &&
+            s < totalLenM - 180 &&
+            trackPts[i].structure !== 'bridge' &&
+            !roadOverpasses.some((ov) => Math.abs(ov.s - s) < 110)
+          ) {
+            const widthM = rd.c === 'm' ? 18 : rd.c === 't' ? 14 : rd.c === 'p' ? 11 : 9;
+            roadOverpasses.push({
+              s: Math.round(s),
+              roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000,
+              widthM,
+              roadClass: rd.c,
+            });
+            overpassPtsXZ.push([hit.ix, hit.iz]);
           }
+        } else if (
+          s > 1800 &&
+          s < totalLenM - 800 &&
+          !nearStation(s) &&
+          !nearRailBridgeOrTunnel(s) &&
+          !crossings.some((cr) => Math.abs(cr.s - s) < 420)
+        ) {
+          crossings.push({ s: Math.round(s), roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000 });
         }
       }
     }
   }
+  roadOverpasses.sort((a, b) => a.s - b.s);
   crossings.sort((a, b) => a.s - b.s);
+
+  // Strip temporary metadata & filter out ground road ribbons crossing directly over an overpass (3D bridge renders it instead!)
+  const cleanRoads = [];
+  for (const rd of roads) {
+    const isElevated = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't';
+    if (rd.c !== 'r' && isElevated) {
+      let crossesOverpass = false;
+      for (let k = 0; k < rd.p.length; k += 2) {
+        for (const [ox, oz] of overpassPtsXZ) {
+          if ((rd.p[k] - ox) ** 2 + (rd.p[k + 1] - oz) ** 2 < 52 * 52) {
+            crossesOverpass = true;
+            break;
+          }
+        }
+        if (crossesOverpass) break;
+      }
+      if (crossesOverpass) continue;
+    }
+    cleanRoads.push({ c: rd.c, p: rd.p });
+  }
 
   // 8. Place realistic Czech railway signals along both tracks (dir +1 Praha->Beroun and dir -1 Beroun->Praha)
   const signals = [];
@@ -1164,7 +1255,6 @@ async function main() {
       const st = ordered[i];
       const halfPlat = st.platformLenM * 0.5;
 
-      // Departure signal (Odjezdové návěstidlo) just past platform end in travel direction
       if (i < ordered.length - 1) {
         const depS = st.s + dir * (halfPlat + 28);
         if (depS > 40 && depS < totalLenM - 40) {
@@ -1179,7 +1269,6 @@ async function main() {
         }
       }
 
-      // Entry / distant signal (Vjezdové / předvěst) ~750 m before the station
       if (i > 0) {
         const prevSt = ordered[i - 1];
         const gap = Math.abs(st.s - prevSt.s);
@@ -1194,7 +1283,6 @@ async function main() {
             trackIndex: dir === 1 ? 0 : 1,
           });
         }
-        // Intermediate block signal on long sections (> 3.2 km)
         if (gap > 3200) {
           const midS = (st.s + prevSt.s) * 0.5;
           signals.push({
@@ -1238,6 +1326,7 @@ async function main() {
     stations,
     signals,
     crossings,
+    roadOverpasses,
   };
 
   await fs.writeFile(path.join(OUT_DIR, 'elevation.bin'), Buffer.from(int16.buffer));
@@ -1263,17 +1352,17 @@ async function main() {
     ),
   );
   await fs.writeFile(path.join(OUT_DIR, 'route.json'), JSON.stringify(routeJson));
-  await fs.writeFile(path.join(OUT_DIR, 'infra.json'), JSON.stringify({ water, waterways, roads }));
+  await fs.writeFile(path.join(OUT_DIR, 'infra.json'), JSON.stringify({ water, waterways, roads: cleanRoads }));
   await fs.writeFile(path.join(OUT_DIR, 'cover.json'), JSON.stringify({ forest, urban }));
   await fs.writeFile(path.join(OUT_DIR, 'buildings.bin'), bldgRawBuf);
 
   const bridges = trackPts.filter((p) => p.structure === 'bridge').length;
   const tunnels = trackPts.filter((p) => p.structure === 'tunnel').length;
   console.log(
-    `Done! Praha-Beroun (${(totalLenM / 1000).toFixed(2)} km): stations=${stations.length}, signals=${signals.length}, crossings=${crossings.length}, bridges=${bridges}pts, tunnels=${tunnels}pts`,
+    `Done! Praha-Beroun (${(totalLenM / 1000).toFixed(2)} km): stations=${stations.length}, signals=${signals.length}, crossings=${crossings.length}, roadOverpasses=${roadOverpasses.length}, bridges=${bridges}pts, tunnels=${tunnels}pts`,
   );
   console.log(
-    `Scenery: water=${water.length}, waterways=${waterways.length}, roads=${roads.length}, forest=${forest.length}, urban=${urban.length}, buildings=${finalBuildings.length}`,
+    `Scenery: water=${water.length}, waterways=${waterways.length}, roads=${cleanRoads.length}, forest=${forest.length}, urban=${urban.length}, buildings=${finalBuildings.length}`,
   );
   console.log(`Elevation range: ${minElev.toFixed(1)} m .. ${maxElev.toFixed(1)} m`);
 }

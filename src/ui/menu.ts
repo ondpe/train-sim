@@ -96,12 +96,14 @@ export function buildTopBar(
         <button id="btn-help-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
       </div>
       <div class="help-grid">
-        <div><b>W / S</b> nebo <b>↑ / ↓</b></div><div>Jízdní / brzdový kontrolér (Tah ↔ Brzda)</div>
-        <div><b>X</b> nebo <b>0</b></div><div>Výběh (nulový tah i brzda)</div>
+        <div><b>↑ / ↓</b> nebo <b>W / S</b></div><div>Přepínání stupňů tahu a brzdy (−4 .. 0 .. +4)</div>
+        <div><b>6 – 9</b></div><div>Přímé stupně tahu (+1 až +4 plný tah)</div>
+        <div><b>5</b> nebo <b>0 / X</b></div><div>Stupeň 0 — udržování stávající rychlosti</div>
+        <div><b>4 – 1</b></div><div>Přímé stupně brzdy (−1 jemná až −4 plná)</div>
         <div><b>Mezerník</b></div><div>Rychlobrzda / uvolnění po zásahu SPAD</div>
         <div><b>O</b></div><div>Otevřít / zavřít dveře (u nástupiště)</div>
         <div><b>H</b></div><div>Dvoutónová houkačka</div>
-        <div><b>K</b></div><div>ARR tempomat (W/S mění cílovou rychlost po 5 km/h)</div>
+        <div><b>K</b></div><div>ARR tempomat (↑/↓ mění cílovou rychlost po 5 km/h)</div>
         <div><b>U / L</b></div><div>Sběrač (pantograf) / Reflektory</div>
         <div><b>R</b></div><div>Změna směru jízdy (jen při stání)</div>
         <div><b>C</b></div><div>Přepnout kameru (Kabina / Venkovní / Traťová)</div>

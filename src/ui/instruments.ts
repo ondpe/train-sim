@@ -301,8 +301,13 @@ export class TrainInstrumentPanel {
     this.spdLimitMarker.setAttribute('transform', `rotate(${limDeg.toFixed(1)} 60 60)`);
     this.spdLimitText.textContent = `MAX ${telemetry.maxLineSpeedKmh}`;
 
-    if (inputs.arrEnabled) {
-      const arrDeg = this.speedToDeg(inputs.arrTargetKmh);
+    const holdBugKmh = inputs.arrEnabled
+      ? inputs.arrTargetKmh
+      : inputs.notch === 0 && inputs.holdSpeedKmh >= 2
+        ? inputs.holdSpeedKmh
+        : 0;
+    if (holdBugKmh > 0) {
+      const arrDeg = this.speedToDeg(holdBugKmh);
       const [ax, ay] = polar(60, 60, 46, arrDeg);
       this.spdArrBug.setAttribute('cx', ax.toFixed(1));
       this.spdArrBug.setAttribute('cy', ay.toFixed(1));
@@ -311,7 +316,7 @@ export class TrainInstrumentPanel {
       this.spdArrBug.setAttribute('opacity', '0');
     }
 
-    // 2. Effort dial
+    // 2. Effort dial (shows discrete notch -4..+4 and 0 = speed hold!)
     const effDeg = telemetry.effortFrac * 115;
     this.effNeedle.setAttribute('transform', `rotate(${effDeg.toFixed(1)} 60 60)`);
     const kn = telemetry.effortFrac >= 0 ? telemetry.tractiveEffortKn : telemetry.brakeForceKn;
@@ -319,14 +324,20 @@ export class TrainInstrumentPanel {
     if (inputs.emergencyBrake || telemetry.spadTripped) {
       this.effModeText.textContent = 'RYCHLOBRZDA';
       this.effModeText.setAttribute('fill', '#f87171');
-    } else if (telemetry.effortFrac > 0.03) {
-      this.effModeText.textContent = inputs.arrEnabled ? `ARR ${inputs.arrTargetKmh}` : `TAH ${Math.round(inputs.lever * 100)}%`;
+    } else if (inputs.arrEnabled) {
+      this.effModeText.textContent = `ARR ${inputs.arrTargetKmh}`;
+      this.effModeText.setAttribute('fill', '#38bdf8');
+    } else if (inputs.notch > 0) {
+      this.effModeText.textContent = `TAH +${inputs.notch}`;
       this.effModeText.setAttribute('fill', '#4ade80');
-    } else if (telemetry.effortFrac < -0.03) {
-      this.effModeText.textContent = `BRZDA ${Math.round(Math.abs(inputs.lever) * 100)}%`;
+    } else if (inputs.notch < 0) {
+      this.effModeText.textContent = `BRZDA ${inputs.notch}`;
       this.effModeText.setAttribute('fill', '#fbbf24');
+    } else if (inputs.holdSpeedKmh >= 2) {
+      this.effModeText.textContent = `0 • DRŽÍ ${inputs.holdSpeedKmh}`;
+      this.effModeText.setAttribute('fill', '#38bdf8');
     } else {
-      this.effModeText.textContent = inputs.arrEnabled ? `ARR ${inputs.arrTargetKmh}` : 'VÝBĚH';
+      this.effModeText.textContent = '0 • STOJÍ';
       this.effModeText.setAttribute('fill', '#94a3b8');
     }
 
@@ -353,6 +364,8 @@ export class TrainInstrumentPanel {
 
     // 5. Interactive status strip badges
     const statusSig = [
+      inputs.notch,
+      inputs.holdSpeedKmh,
       inputs.reverser,
       inputs.doorsOpen ? 1 : 0,
       Math.round(telemetry.doorOpenFrac * 10),
@@ -370,8 +383,18 @@ export class TrainInstrumentPanel {
       this.lastStatusSig = statusSig;
       const revTxt = inputs.reverser === 1 ? 'VPŘED' : inputs.reverser === -1 ? 'VZAD' : 'NEUTRÁL';
       const hlTxt = inputs.headlights === 2 ? 'DÁLK' : inputs.headlights === 1 ? 'TLUM' : 'VYP';
+      const notchTxt =
+        inputs.notch > 0
+          ? `ST. +${inputs.notch}`
+          : inputs.notch < 0
+            ? `ST. ${inputs.notch}`
+            : inputs.holdSpeedKmh >= 2
+              ? `ST. 0 (DRŽÍ ${inputs.holdSpeedKmh})`
+              : 'ST. 0';
+      const notchCls = inputs.notch > 0 ? 'ok' : inputs.notch < 0 ? 'warn' : 'info';
       this.statusEl.innerHTML = `
         <span class="badge info">km ${telemetry.km.toFixed(1)}</span>
+        <span class="badge ${notchCls}">${notchTxt}</span>
         <span class="badge ${inputs.reverser === 0 ? 'warn' : 'ok'}">SMĚR ${revTxt}</span>
         <button class="badge clickable ${inputs.doorsOpen ? 'warn' : 'ok'}" data-act="doors">DVEŘE ${inputs.doorsOpen ? 'OTEVŘ.' : 'ZAVŘ.'} [O]</button>
         <button class="badge clickable ${inputs.pantographUp ? 'ok' : 'danger'}" data-act="panto">SBĚRAČ ${inputs.pantographUp ? 'NAHOŘE' : 'DOLE'} [U]</button>

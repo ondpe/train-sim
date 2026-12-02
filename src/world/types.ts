@@ -68,6 +68,13 @@ export interface CrossingPlacement {
   roadAngleRad: number;
 }
 
+export interface RoadOverpassPlacement {
+  s: number;
+  roadAngleRad: number;
+  widthM: number;
+  roadClass: 'm' | 't' | 'p' | 's';
+}
+
 export interface RouteData {
   id: string;
   name: string;
@@ -79,4 +86,5 @@ export interface RouteData {
   stations: StationData[];
   signals: SignalPlacement[];
   crossings: CrossingPlacement[];
+  roadOverpasses: RoadOverpassPlacement[];
 }

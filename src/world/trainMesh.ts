@@ -413,12 +413,14 @@ export class TrainVisualModel {
       }
     }
 
-    // 5. Windshield wiper sweep when raining
+    // 5. Windshield wiper sweep when raining; parked flat along bottom edge when dry
     if (rainIntensity > 0.12) {
+      this.wiperPivot.visible = true;
       this.wiperPhase += dt * (2.6 + rainIntensity * 2.8);
       this.wiperPivot.rotation.z = Math.sin(this.wiperPhase) * 0.72;
     } else {
-      this.wiperPivot.rotation.z += (-0.82 - this.wiperPivot.rotation.z) * Math.min(1, dt * 6);
+      this.wiperPivot.rotation.z += (-1.52 - this.wiperPivot.rotation.z) * Math.min(1, dt * 8);
+      this.wiperPivot.visible = Math.abs(this.wiperPivot.rotation.z + 1.52) > 0.04;
     }
   }
 }

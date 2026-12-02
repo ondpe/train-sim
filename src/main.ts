@@ -274,6 +274,29 @@ async function bootstrap(): Promise<void> {
 
   applyService(currentService);
 
+  // Lightweight inspection helper for automated route QA screenshots
+  (window as unknown as Record<string, unknown>).__trainSim = {
+    jumpTo(s: number, camMode?: CameraMode, timeHour?: number, headlights?: 0 | 1 | 2) {
+      physics.reset(s, 1, 0, false);
+      controls.state.doorsOpen = false;
+      if (headlights !== undefined) controls.state.headlights = headlights;
+      if (timeHour !== undefined) weather.setTimeHours(timeHour);
+      if (camMode) {
+        cameraMode = camMode;
+        trainModel.setCabViewMode(cameraMode === 'cab');
+        topBarHandle?.setCameraLabel(cameraMode);
+      }
+      trackWorld.updateLod(physics.carPoses[0].position);
+      catenaryWorld.updateLod(physics.carPoses[0].position);
+      sceneryWorld.updateLod(physics.carPoses[0].position);
+    },
+    getRouteSummary: () => ({
+      tunnels: spline.tunnelSpans,
+      overpasses: route.roadOverpasses,
+      crossings: route.crossings,
+    }),
+  };
+
   // PHASES 2–4: Progressive non-blocking background streaming (Vltava/Berounka rivers, roads, forests, 3D OSM buildings)
   void (async () => {
     try {

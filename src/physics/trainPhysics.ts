@@ -4,7 +4,11 @@ import type { SignalAspect } from '../rail/timetable';
 import type { TrainSpec } from '../trains/types';
 
 export interface TrainControlInputs {
-  /** Combined master controller: +1 = full traction, 0 = coast, -1 = full service brake */
+  /** Discrete master controller notch: -4..-1 = brake, 0 = hold current speed, +1..+4 = traction */
+  notch: number;
+  /** Target speed (km/h) locked when entering notch 0 (speed hold) */
+  holdSpeedKmh: number;
+  /** Normalized lever value [-1..+1] derived from notch / 4 */
   lever: number;
   /** Reverser: 1 = forward (service direction), 0 = neutral, -1 = reverse */
   reverser: -1 | 0 | 1;
@@ -195,32 +199,41 @@ export class TrainPhysics {
     const linePowered = this.spline.route.electrified !== 'none' && this.pantographFrac > 0.92;
     const doorsInterlock = this.doorOpenFrac > 0.02;
 
-    // 2. Determine commanded traction & brake (including ARR cruise control)
+    // 2. Determine commanded traction & brake (discrete notches -4..+4, notch 0 = hold current speed!)
     let cmdTraction = 0; // 0..1
     let cmdBrake = 0;    // 0..1
 
     const emergency = inputs.emergencyBrake || this.spadTripped;
+    const speedHoldActive =
+      !emergency &&
+      inputs.reverser !== 0 &&
+      !doorsInterlock &&
+      linePowered &&
+      (inputs.arrEnabled || (inputs.notch === 0 && inputs.holdSpeedKmh >= 1.5));
+
     if (emergency) {
       cmdBrake = 1.0;
-    } else if (inputs.arrEnabled && inputs.reverser !== 0 && !doorsInterlock && linePowered) {
-      const targetMps = Math.min(inputs.arrTargetKmh, sp.maxSpeedKmh) / 3.6;
+    } else if (speedHoldActive) {
+      const targetKmh = inputs.arrEnabled ? inputs.arrTargetKmh : inputs.holdSpeedKmh;
+      const targetMps = Math.min(targetKmh, sp.maxSpeedKmh) / 3.6;
       const signedTarget = targetMps * inputs.reverser;
       const err = signedTarget - this.speedMps;
-      if (err > 0.15) {
-        cmdTraction = Math.min(1, err * 0.42);
-      } else if (err < -0.25) {
-        cmdBrake = Math.min(0.85, -err * 0.38);
+      // Smooth PI-like proportional speed hold (gentle traction uphill, gentle EDB downhill)
+      if (err > 0.08) {
+        cmdTraction = Math.min(0.85, err * 0.45);
+      } else if (err < -0.12) {
+        cmdBrake = Math.min(0.75, -err * 0.40);
       }
     } else {
-      if (inputs.lever > 0.01) cmdTraction = inputs.lever;
-      else if (inputs.lever < -0.01) cmdBrake = -inputs.lever;
+      if (inputs.notch > 0) cmdTraction = Math.min(1, inputs.notch / 4);
+      else if (inputs.notch < 0) cmdBrake = Math.min(1, -inputs.notch / 4);
     }
 
     // Interlocks: no traction if doors open, reverser neutral, or pantograph down
     if (doorsInterlock || inputs.reverser === 0 || !linePowered) {
       cmdTraction = 0;
     }
-    // Holding brake when standing still with doors open or zero traction
+    // Holding brake when standing still with doors open, notch 0 at rest, or zero traction
     const holdingBrake = Math.abs(this.speedMps) < 0.08 && cmdTraction < 0.02;
 
     // 3. Pneumatic brake pipe & cylinder dynamics (realistic ~1.8s lag)

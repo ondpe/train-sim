@@ -11,8 +11,17 @@ export interface TrainControlCallbacks {
   onClearSpad: () => void;
 }
 
+/**
+ * Stepped discrete train master controller (-4..+4):
+ * - W / ↑: step up +1 notch
+ * - S / ↓: step down -1 notch
+ * - Number keys 1..9: 1=-4 (full brake) .. 4=-1 (light brake), 5=0 (HOLD current speed), 6=+1 .. 9=+4 (full traction)
+ * - 0 / X: jump directly to notch 0 (HOLD current speed)
+ */
 export class TrainControls {
   readonly state: TrainControlInputs = {
+    notch: 0,
+    holdSpeedKmh: 0,
     lever: 0,
     reverser: 1,
     emergencyBrake: false,
@@ -45,6 +54,8 @@ export class TrainControls {
   }
 
   resetForService(doorsOpen = true): void {
+    this.state.notch = 0;
+    this.state.holdSpeedKmh = 0;
     this.state.lever = 0;
     this.state.reverser = 1;
     this.state.emergencyBrake = false;
@@ -54,6 +65,30 @@ export class TrainControls {
     this.state.horn = false;
     this.state.arrEnabled = false;
     this.state.arrTargetKmh = 80;
+  }
+
+  /** Set discrete controller notch in [-4..+4]; notch 0 locks & holds current speed */
+  setNotch(nextNotch: number): void {
+    const clamped = Math.max(-4, Math.min(4, Math.round(nextNotch)));
+    if (clamped > 0 && this.state.emergencyBrake && this.currentSpeedKmh < 0.5) {
+      this.state.emergencyBrake = false;
+      this.callbacks.onClearSpad();
+    }
+    this.state.arrEnabled = false;
+    this.state.notch = clamped;
+    this.state.lever = clamped / 4;
+    if (clamped === 0) {
+      // Lock current speed so notch 0 holds speed smoothly (or 0 if standing still)
+      this.state.holdSpeedKmh = this.currentSpeedKmh < 1.5 ? 0 : Math.round(this.currentSpeedKmh);
+    }
+  }
+
+  stepNotch(delta: -1 | 1): void {
+    if (this.state.arrEnabled) {
+      this.state.arrTargetKmh = Math.max(10, Math.min(160, this.state.arrTargetKmh + delta * 5));
+      return;
+    }
+    this.setNotch(this.state.notch + delta);
   }
 
   toggleDoors(): void {
@@ -75,7 +110,11 @@ export class TrainControls {
     if (this.state.arrEnabled) {
       const snap = Math.max(20, Math.min(this.currentLineLimitKmh, Math.round(Math.max(this.currentSpeedKmh, 40) / 5) * 5));
       this.state.arrTargetKmh = snap;
+      this.state.notch = 0;
       this.state.lever = 0;
+      this.state.holdSpeedKmh = snap;
+    } else {
+      this.setNotch(0);
     }
   }
 
@@ -88,9 +127,10 @@ export class TrainControls {
     this.state.emergencyBrake = !this.state.emergencyBrake;
     if (this.state.emergencyBrake) {
       this.state.arrEnabled = false;
+      this.state.notch = -4;
       this.state.lever = -1;
     } else {
-      this.state.lever = 0;
+      this.setNotch(0);
       this.callbacks.onClearSpad();
     }
   }
@@ -139,9 +179,27 @@ export class TrainControls {
 
       if (e.repeat) return;
 
+      // Discrete step up / down via W/S or ArrowUp/ArrowDown
+      if (code === 'KeyW' || code === 'ArrowUp') {
+        this.stepNotch(1);
+        return;
+      }
+      if (code === 'KeyS' || code === 'ArrowDown') {
+        this.stepNotch(-1);
+        return;
+      }
+
+      // Number keys 1..9: 5 = hold speed (0), 6..9 = traction (+1..+4), 4..1 = brakes (-1..-4)
+      const digitMatch = /^(?:Digit|Numpad)([1-9])$/.exec(code);
+      if (digitMatch) {
+        const n = Number(digitMatch[1]);
+        this.setNotch(n - 5);
+        return;
+      }
+
+      // 0 / X: Hold current speed (notch 0)
       if (code === 'KeyX' || code === 'Digit0' || code === 'Numpad0') {
-        this.state.lever = 0;
-        this.state.arrEnabled = false;
+        this.setNotch(0);
       } else if (code === 'Space') {
         this.toggleEmergencyBrake();
       } else if (code === 'KeyO') {
@@ -164,10 +222,6 @@ export class TrainControls {
         this.callbacks.onPauseToggle();
       } else if (code === 'Backspace') {
         this.callbacks.onReset();
-      } else if (this.state.arrEnabled && (code === 'KeyW' || code === 'ArrowUp')) {
-        this.state.arrTargetKmh = Math.min(160, this.state.arrTargetKmh + 5);
-      } else if (this.state.arrEnabled && (code === 'KeyS' || code === 'ArrowDown')) {
-        this.state.arrTargetKmh = Math.max(10, this.state.arrTargetKmh - 5);
       }
     });
 
@@ -188,21 +242,6 @@ export class TrainControls {
   update(dt: number, speedKmh: number, lineLimitKmh: number): void {
     this.currentSpeedKmh = speedKmh;
     this.currentLineLimitKmh = lineLimitKmh;
-
-    const up = this.keys.has('KeyW') || this.keys.has('ArrowUp');
-    const down = this.keys.has('KeyS') || this.keys.has('ArrowDown');
-
-    if (!this.state.arrEnabled) {
-      if (up && !down) {
-        if (this.state.emergencyBrake && speedKmh < 0.5) {
-          this.state.emergencyBrake = false;
-          this.callbacks.onClearSpad();
-        }
-        this.state.lever = Math.min(1, this.state.lever + dt * 0.95);
-      } else if (down && !up) {
-        this.state.lever = Math.max(-1, this.state.lever - dt * 1.05);
-      }
-    }
 
     // Orbit rotation via A/D or Left/Right arrow keys
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft');

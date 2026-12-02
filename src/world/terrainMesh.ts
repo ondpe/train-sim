@@ -420,20 +420,40 @@ export async function appendInfraWorldAsync(
 
     if (b.roads.length > 0) {
       const rdPos: Record<'m' | 't' | 'p' | 's' | 'r', number[]> = { m: [], t: [], p: [], s: [], r: [] };
+      const ovCoords = spline
+        ? (spline.route.roadOverpasses ?? []).map((ov) => {
+            const smp = spline.sample(ov.s, 0);
+            return [smp.x, smp.z] as const;
+          })
+        : [];
       for (const rd of b.roads) {
         const tier = tierMap.get(rd.c);
         if (!tier) continue;
-        // Skip secondary road/rail ribbons crossing right through a tunnel portal safe zone
+        // Skip ribbons near tunnel portals, 3D road overpasses, or duplicate OSM rails overlapping our 3D Line 171
         if (spline) {
-          let hitsPortal = false;
+          let skip = false;
           for (let k = 0; k < rd.p.length; k += 2) {
-            if (spline.isNearTunnelPortal(rd.p[k], rd.p[k + 1], 48)) {
-              hitsPortal = true;
+            const rx = rd.p[k], rz = rd.p[k + 1];
+            if (spline.isNearTunnelPortal(rx, rz, 65)) {
+              skip = true;
               break;
             }
+            if (rd.c !== 'r') {
+              for (let o = 0; o < ovCoords.length; o++) {
+                const dx = rx - ovCoords[o][0];
+                const dz = rz - ovCoords[o][1];
+                if (dx * dx + dz * dz < 42 * 42) {
+                  skip = true;
+                  break;
+                }
+              }
+              if (skip) break;
+            }
           }
-          if (hitsPortal) continue;
+          if (skip) continue;
         }
+        // Skip OSM background rail strips (our 3D double-track Line 171 renders rails cleanly)
+        if (rd.c === 'r') continue;
         const yOff = tier.yOff;
         appendSmoothRibbon(
           rd.p,
