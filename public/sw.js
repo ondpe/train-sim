@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cz-train-sim-v4';
+const CACHE_NAME = 'cz-train-sim-v5';
 
 const PRECACHE_URLS = [
   './',

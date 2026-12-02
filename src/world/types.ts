@@ -11,6 +11,7 @@ export interface RegionMetadata {
   elevationScale: number;
   minElevM: number;
   maxElevM: number;
+  corridor?: { sub: number; cells: number };
 }
 
 export interface InfraData {
@@ -73,6 +74,8 @@ export interface RoadOverpassPlacement {
   roadAngleRad: number;
   widthM: number;
   roadClass: 'm' | 't' | 'p' | 's';
+  deckDy?: number;
+  ramps?: boolean;
 }
 
 export interface RetainingWallSpan {
@@ -89,6 +92,18 @@ export interface NoiseBarrierSpan {
   side: -1 | 1;
 }
 
+export interface RouteLaneKeyframe {
+  s: number;
+  o: [number, number];
+}
+
+export interface RouteJunctionInfo {
+  trunkRouteId: string;
+  sJunction: number;
+  side: -1 | 1;
+  branchRouteId: string;
+}
+
 export interface RouteData {
   id: string;
   name: string;
@@ -100,6 +115,12 @@ export interface RouteData {
   trackGaugeM: number;
   trackSpacingM: number;
   lengthM: number;
+  /** Optional smooth lane lateral offsets [track0, track1] along s (for junctions/crossovers) */
+  lanes?: RouteLaneKeyframe[];
+  /** Optional trunk-to-branch junction descriptor */
+  junction?: RouteJunctionInfo;
+  /** Optional physical branch RouteData rendered as a separate single-track mesh from sJunction */
+  branch?: RouteData;
   points: RoutePointRaw[];
   stations: StationData[];
   signals: SignalPlacement[];

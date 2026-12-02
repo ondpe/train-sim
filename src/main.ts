@@ -15,7 +15,12 @@ import { buildTopBar } from './ui/menu';
 import { RailMapPanel } from './ui/navMap';
 import { buildCatenaryWorld, type CatenaryWorldHandle } from './world/catenaryMesh';
 import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
-import { buildSceneryWorld, type SceneryWorldHandle } from './world/sceneryMesh';
+import {
+  buildSceneryWorld,
+  buildSignalsWorld,
+  type SceneryWorldHandle,
+  type SignalsWorldHandle,
+} from './world/sceneryMesh';
 import { buildStationsWorld, type StationWorldHandle } from './world/stationMesh';
 import {
   AdaptiveBuildingsManager,
@@ -23,7 +28,7 @@ import {
   appendInfraWorldAsync,
   buildBaseTerrainWorld,
 } from './world/terrainMesh';
-import { buildTrackWorld, type TrackWorldHandle } from './world/trackMesh';
+import { buildJunctionWorld, buildTrackWorld, type TrackWorldHandle } from './world/trackMesh';
 import { TrainVisualModel } from './world/trainMesh';
 import { WeatherSystem } from './world/weather';
 import type { CoverData, InfraData, RegionMetadata, RouteData } from './world/types';
@@ -34,34 +39,30 @@ const TRAIN_LIST: TrainSpec[] = [
   regioFox847Json as TrainSpec,
 ];
 
-interface BuiltRouteWorld {
-  route: RouteData;
-  spline: TrackSpline;
-  container: THREE.Group;
-  trackWorld: TrackWorldHandle;
-  catenaryWorld: CatenaryWorldHandle;
-  stationsWorld: StationWorldHandle;
-  sceneryWorld: SceneryWorldHandle;
-}
-
 async function loadCoreCorridorData(): Promise<{
   meta: RegionMetadata;
   elevBuffer: ArrayBuffer;
+  corridorBuffer: ArrayBuffer | null;
+  landclassBuffer: ArrayBuffer | null;
   routes: RouteData[];
 }> {
-  const [metaRes, elevRes, routeBerounRes, routeRepyRes] = await Promise.all([
+  const [metaRes, elevRes, corrRes, landRes, routeBerounRes, routeRepyRes] = await Promise.all([
     fetch('./data/praha-beroun/metadata.json'),
     fetch('./data/praha-beroun/elevation.bin'),
+    fetch('./data/praha-beroun/corridor.bin'),
+    fetch('./data/praha-beroun/landclass.bin'),
     fetch('./data/praha-beroun/route.json'),
     fetch('./data/praha-beroun/route-repy.json'),
   ]);
-  const [meta, elevBuffer, routeBeroun, routeRepy] = await Promise.all([
+  const [meta, elevBuffer, corridorBuffer, landclassBuffer, routeBeroun, routeRepy] = await Promise.all([
     metaRes.json() as Promise<RegionMetadata>,
     elevRes.arrayBuffer(),
+    corrRes.ok ? corrRes.arrayBuffer() : Promise.resolve(null),
+    landRes.ok ? landRes.arrayBuffer() : Promise.resolve(null),
     routeBerounRes.json() as Promise<RouteData>,
     routeRepyRes.json() as Promise<RouteData>,
   ]);
-  return { meta, elevBuffer, routes: [routeBeroun, routeRepy] };
+  return { meta, elevBuffer, corridorBuffer, landclassBuffer, routes: [routeBeroun, routeRepy] };
 }
 
 async function bootstrap(): Promise<void> {
@@ -79,12 +80,12 @@ async function bootstrap(): Promise<void> {
   const isTouch = detectTouchDevice();
   const loadPill = document.createElement('div');
   loadPill.className = 'load-pill';
-  loadPill.textContent = 'Načítám tratě Praha–Beroun & Praha–Řepy…';
+  loadPill.textContent = 'Načítám sdílený svět Praha–Beroun & Praha–Řepy…';
   document.body.appendChild(loadPill);
 
-  // PHASE 1: Shared corridor terrain + Line 171 & Line 122 route geometry
-  const { meta, elevBuffer, routes } = await loadCoreCorridorData();
-  const terrain = new TerrainQuery(meta, elevBuffer);
+  // PHASE 1: Unified conforming corridor terrain + shared trunk/branch railway network
+  const { meta, elevBuffer, corridorBuffer, landclassBuffer, routes } = await loadCoreCorridorData();
+  const terrain = new TerrainQuery(meta, elevBuffer, corridorBuffer, landclassBuffer);
   const routeMap = new Map<string, RouteData>(routes.map((r) => [r.id, r]));
   const services = buildServicePresets(routes);
 
@@ -123,44 +124,80 @@ async function bootstrap(): Promise<void> {
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
   if (isTouch) weather.setMaxVisibilityKm(12);
 
-  // Cache 3D route worlds per routeId so switching between Line 171 & Line 122 is instant!
-  const builtRoutes = new Map<string, BuiltRouteWorld>();
-  const getOrBuildRouteWorld = (routeId: string): BuiltRouteWorld => {
-    const existing = builtRoutes.get(routeId);
-    if (existing) return existing;
-    const r = routeMap.get(routeId) ?? routes[0];
-    const sp = new TrackSpline(r);
-    const container = new THREE.Group();
-    const tw = buildTrackWorld(sp);
-    const cw = buildCatenaryWorld(sp);
-    const sw = buildStationsWorld(sp);
-    const scw = buildSceneryWorld(sp, terrain);
-    container.add(tw.group, cw.group, sw.group, scw.group);
-    const built: BuiltRouteWorld = {
-      route: r,
-      spline: sp,
-      container,
-      trackWorld: tw,
-      catenaryWorld: cw,
-      stationsWorld: sw,
-      sceneryWorld: scw,
-    };
-    builtRoutes.set(r.id, built);
-    return built;
-  };
+  // Build ONE shared railway world: Line 171 double-track trunk + Line 122 single-track branch + 3D turnout
+  const trunkRoute = routes[0];
+  const repyRoute = routes[1];
+  const trunkSpline = new TrackSpline(trunkRoute);
+  const repySpline = new TrackSpline(repyRoute);
+  const physicsSplines = new Map<string, TrackSpline>([
+    [trunkRoute.id, trunkSpline],
+    [repyRoute.id, repySpline],
+  ]);
 
-  let activeWorld = getOrBuildRouteWorld(routes[0].id);
-  let route = activeWorld.route;
-  let spline = activeWorld.spline;
-  let trackWorld = activeWorld.trackWorld;
-  let catenaryWorld = activeWorld.catenaryWorld;
-  let stationsWorld = activeWorld.stationsWorld;
-  let sceneryWorld = activeWorld.sceneryWorld;
+  const branchSpline = repyRoute.branch ? new TrackSpline(repyRoute.branch) : null;
+  const junctionInfo = repyRoute.junction ?? null;
+  const renderSplines: TrackSpline[] = branchSpline ? [trunkSpline, branchSpline] : [trunkSpline];
 
-  // Shared DEM terrain (Vinohradské tunely portals are identical for both routes!)
-  const worldGroup = buildBaseTerrainWorld(terrain, spline);
+  const trackWorlds: TrackWorldHandle[] = [];
+  const catenaryWorlds: CatenaryWorldHandle[] = [];
+  const stationWorlds: StationWorldHandle[] = [];
+  const sceneryWorlds: SceneryWorldHandle[] = [];
+
+  // Trunk (Line 171): double-track, electrified, stations, scenery
+  const trunkTrack = buildTrackWorld(trunkSpline);
+  const trunkCatenary = buildCatenaryWorld(trunkSpline);
+  const trunkStations = buildStationsWorld(trunkSpline);
+  const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true });
+  scene.add(trunkTrack.group, trunkCatenary.group, trunkStations.group, trunkScenery.group);
+  trackWorlds.push(trunkTrack);
+  catenaryWorlds.push(trunkCatenary);
+  stationWorlds.push(trunkStations);
+  sceneryWorlds.push(trunkScenery);
+
+  // Branch (Line 122 Pražský Semmering): single-track from Smíchov-jih junction, non-electrified
+  let branchScenery: SceneryWorldHandle | null = null;
+  if (branchSpline && junctionInfo) {
+    const branchTrack = buildTrackWorld(branchSpline, {
+      bufferStart: false,
+      bufferEnd: true,
+      ballastPolygonOffset: true,
+      skipSleepersUntilS: 40,
+    });
+    const branchStations = buildStationsWorld(branchSpline);
+    branchScenery = buildSceneryWorld(branchSpline, terrain, {
+      skipSignals: true,
+      skipStartTreesM: 120,
+    });
+    const junctionGroup = buildJunctionWorld(
+      trunkSpline,
+      branchSpline,
+      repySpline,
+      junctionInfo.sJunction,
+      junctionInfo.side,
+    );
+    scene.add(branchTrack.group, branchStations.group, branchScenery.group, junctionGroup);
+    trackWorlds.push(branchTrack);
+    stationWorlds.push(branchStations);
+    sceneryWorlds.push(branchScenery);
+  }
+
+  // Per-route timetable-driven signals (toggled by active route without rebuilding the world)
+  const signalsByRoute = new Map<string, SignalsWorldHandle>();
+  for (const r of routes) {
+    const sp = physicsSplines.get(r.id)!;
+    const sigHandle = buildSignalsWorld(sp);
+    sigHandle.group.visible = r.id === trunkRoute.id;
+    scene.add(sigHandle.group);
+    signalsByRoute.set(r.id, sigHandle);
+  }
+
+  let route = trunkRoute;
+  let spline = trunkSpline;
+  let activeSignals = signalsByRoute.get(route.id)!;
+
+  // Shared conforming terrain (coarse + high-res corridor + tunnel portal transitions + landmarks)
+  const worldGroup = buildBaseTerrainWorld(terrain, renderSplines);
   scene.add(worldGroup);
-  scene.add(activeWorld.container);
 
   const buildingsManager = new AdaptiveBuildingsManager();
   scene.add(buildingsManager.group);
@@ -208,15 +245,15 @@ async function bootstrap(): Promise<void> {
 
   const switchRouteIfNeeded = (targetRouteId: string) => {
     if (targetRouteId === route.id) return;
-    scene.remove(activeWorld.container);
-    activeWorld = getOrBuildRouteWorld(targetRouteId);
-    route = activeWorld.route;
-    spline = activeWorld.spline;
-    trackWorld = activeWorld.trackWorld;
-    catenaryWorld = activeWorld.catenaryWorld;
-    stationsWorld = activeWorld.stationsWorld;
-    sceneryWorld = activeWorld.sceneryWorld;
-    scene.add(activeWorld.container);
+    const nextRoute = routeMap.get(targetRouteId);
+    const nextSpline = physicsSplines.get(targetRouteId);
+    if (!nextRoute || !nextSpline) return;
+
+    activeSignals.group.visible = false;
+    route = nextRoute;
+    spline = nextSpline;
+    activeSignals = signalsByRoute.get(route.id)!;
+    activeSignals.group.visible = true;
 
     physics = new TrainPhysics(currentTrain, spline);
     timetable.setRoute(route);
@@ -359,9 +396,9 @@ async function bootstrap(): Promise<void> {
         trainModel.setCabViewMode(cameraMode === 'cab');
         topBarHandle?.setCameraLabel(cameraMode);
       }
-      trackWorld.updateLod(physics.carPoses[0].position);
-      catenaryWorld.updateLod(physics.carPoses[0].position);
-      sceneryWorld.updateLod(physics.carPoses[0].position);
+      for (const tw of trackWorlds) tw.updateLod(physics.carPoses[0].position);
+      for (const cw of catenaryWorlds) cw.updateLod(physics.carPoses[0].position);
+      for (const scw of sceneryWorlds) scw.updateLod(physics.carPoses[0].position);
     },
     getRouteSummary: () => ({
       routeId: route.id,
@@ -369,6 +406,7 @@ async function bootstrap(): Promise<void> {
       tunnels: spline.tunnelSpans,
       overpasses: route.roadOverpasses,
       crossings: route.crossings,
+      junction: route.junction ?? null,
       stations: route.stations.map((st) => ({ id: st.id, name: st.name, s: st.s })),
     }),
   };
@@ -385,13 +423,13 @@ async function bootstrap(): Promise<void> {
       const infraRes = await fetch('./data/praha-beroun/infra.json');
       const infra = (await infraRes.json()) as InfraData;
       railMap.setInfraData(infra);
-      await appendInfraWorldAsync(worldGroup, terrain, infra, physics.lastSample.x, physics.lastSample.z, spline);
+      await appendInfraWorldAsync(worldGroup, terrain, infra, physics.lastSample.x, physics.lastSample.z, renderSplines);
 
-      loadPill.textContent = 'Načítám lesy & obce…';
+      loadPill.textContent = 'Načítám mapová data lesů & obcí…';
       const coverRes = await fetch('./data/praha-beroun/cover.json');
       const cover = (await coverRes.json()) as CoverData;
       railMap.setCoverData(cover);
-      await appendCoverWorldAsync(worldGroup, terrain, cover, physics.lastSample.x, physics.lastSample.z, spline);
+      await appendCoverWorldAsync(worldGroup, terrain, cover, physics.lastSample.x, physics.lastSample.z, renderSplines);
     } catch (err) {
       console.warn('Background scenery streaming warning:', err);
     } finally {
@@ -450,9 +488,15 @@ async function bootstrap(): Promise<void> {
       rain,
       paused ? 0 : frameDt,
     );
-    sceneryWorld.updateSignals((id) => timetable.getSignalAspect(id));
-    sceneryWorld.updateCrossings(physics.s, now * 0.001);
-    stationsWorld.setNightMode(isNight);
+    activeSignals.updateSignals((id) => timetable.getSignalAspect(id));
+    const timeSec = now * 0.001;
+    const sJ = junctionInfo?.sJunction ?? Infinity;
+    const onTrunk = route.id === trunkRoute.id;
+    trunkScenery.updateCrossings(onTrunk || physics.s <= sJ ? physics.s : null, timeSec);
+    if (branchScenery) {
+      branchScenery.updateCrossings(!onTrunk && physics.s > sJ ? physics.s - sJ : null, timeSec);
+    }
+    for (const sw of stationWorlds) sw.setNightMode(isNight);
 
     // Camera positioning by active camera mode
     if (cameraMode === 'cab') {
@@ -495,9 +539,9 @@ async function bootstrap(): Promise<void> {
     lodAccum += frameDt;
     if (lodAccum >= 0.2) {
       lodAccum = 0;
-      trackWorld.updateLod(camera.position);
-      catenaryWorld.updateLod(camera.position);
-      sceneryWorld.updateLod(camera.position);
+      for (const tw of trackWorlds) tw.updateLod(camera.position);
+      for (const cw of catenaryWorlds) cw.updateLod(camera.position);
+      for (const scw of sceneryWorlds) scw.updateLod(camera.position);
     }
 
     uiClockAccum += frameDt;

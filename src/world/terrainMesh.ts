@@ -12,16 +12,68 @@ function nextFrameYield(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-function makeFlatColoredTerrain(terrain: TerrainQuery, spline?: TrackSpline): THREE.Mesh {
+const CORRIDOR_BLOCK_CELLS = 22;
+
+function computeNaturalColor(
+  h: number,
+  slope: number,
+  landClass: number,
+  jitter: number,
+  out: THREE.Color,
+): void {
+  const elevT = Math.max(0, Math.min(1, (h - 190) / 260));
+  if (elevT < 0.45) {
+    const t = elevT / 0.45;
+    out.setRGB(
+      0.435 + (0.518 - 0.435) * t,
+      0.588 + (0.624 - 0.588) * t,
+      0.325 + (0.357 - 0.325) * t,
+    );
+  } else {
+    const t = (elevT - 0.45) / 0.55;
+    out.setRGB(
+      0.518 + (0.400 - 0.518) * t,
+      0.624 + (0.502 - 0.624) * t,
+      0.357 + (0.286 - 0.357) * t,
+    );
+  }
+
+  // Baked landcover tint (1=forest, 2=urban, 3=water)
+  if (landClass === 1) {
+    // Forest #3f6a3a
+    out.lerp(TMP_C_FOREST, 0.78);
+  } else if (landClass === 2) {
+    // Urban #a39a8c
+    out.lerp(TMP_C_URBAN, 0.72);
+  } else if (landClass === 3) {
+    // Water #3a78a8
+    out.lerp(TMP_C_WATER, 0.85);
+  }
+
+  // Limestone cliff tones for Český kras / Barrandov / Srbsko canyon slopes
+  if (slope > 0.16 && landClass !== 3) {
+    out.lerp(TMP_C_ROCK, Math.min(0.75, (slope - 0.16) * 2.4));
+  }
+
+  out.r = Math.max(0, Math.min(1, out.r + jitter));
+  out.g = Math.max(0, Math.min(1, out.g + jitter));
+  out.b = Math.max(0, Math.min(1, out.b + jitter * 0.8));
+}
+
+const TMP_C_FOREST = new THREE.Color('#3f6a3a');
+const TMP_C_URBAN = new THREE.Color('#a39a8c');
+const TMP_C_WATER = new THREE.Color('#3a78a8');
+const TMP_C_ROCK = new THREE.Color('#8e897b');
+const TMP_C_EMBANK = new THREE.Color('#7aa257');
+const TMP_C_CUT_SOIL = new THREE.Color('#8a7a5c');
+const TMP_C_FORMATION = new THREE.Color('#6d655a');
+
+function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
   const { halfSizeX, halfSizeZ, gridX, gridZ, stepX, stepZ } = terrain.meta;
   const vertCount = gridX * gridZ;
   const positions = new Float32Array(vertCount * 3);
   const colors = new Float32Array(vertCount * 3);
-
-  const cValley = new THREE.Color('#6f9653');
-  const cField = new THREE.Color('#849f5b');
-  const cHill = new THREE.Color('#668049');
-  const cRock = new THREE.Color('#8e897b');
+  const landclass = terrain.landclass;
   const tmpColor = new THREE.Color();
 
   for (let iz = 0; iz < gridZ; iz++) {
@@ -41,47 +93,30 @@ function makeFlatColoredTerrain(terrain: TerrainQuery, spline?: TrackSpline): TH
       const hD = terrain.heights[Math.min(gridZ - 1, iz + 1) * gridX + ix];
       const slope = Math.hypot((hR - hL) / (2 * stepX), (hD - hU) / (2 * stepZ));
 
-      const elevT = Math.max(0, Math.min(1, (h - 190) / 260));
-      if (elevT < 0.45) {
-        tmpColor.copy(cValley).lerp(cField, elevT / 0.45);
-      } else {
-        tmpColor.copy(cField).lerp(cHill, (elevT - 0.45) / 0.55);
-      }
-      // Limestone cliff tones for Český kras / Barrandov / Srbsko canyon slopes!
-      if (slope > 0.14) {
-        tmpColor.lerp(cRock, Math.min(0.72, (slope - 0.14) * 2.6));
-      }
+      const lc = landclass ? landclass[idx] : 0;
       const hash = Math.sin(ix * 12.9898 + iz * 78.233) * 43758.5453;
-      const jitter = (hash - Math.floor(hash) - 0.5) * 0.03;
+      const jitter = (hash - Math.floor(hash) - 0.5) * 0.028;
 
-      colors[idx * 3] = Math.max(0, Math.min(1, tmpColor.r + jitter));
-      colors[idx * 3 + 1] = Math.max(0, Math.min(1, tmpColor.g + jitter));
-      colors[idx * 3 + 2] = Math.max(0, Math.min(1, tmpColor.b + jitter * 0.8));
+      computeNaturalColor(h, slope, lc, jitter, tmpColor);
+      colors[idx * 3] = tmpColor.r;
+      colors[idx * 3 + 1] = tmpColor.g;
+      colors[idx * 3 + 2] = tmpColor.b;
     }
   }
 
+  const corrLookup = terrain.corridor?.cellLookup ?? null;
+  const cellsX = gridX - 1;
   const indices: number[] = [];
-  const skipTri = (i0: number, i1: number, i2: number): boolean => {
-    if (!spline) return false;
-    return spline.triangleCutsTunnel(
-      positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2],
-      positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2],
-      positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2],
-    );
-  };
 
   for (let iz = 0; iz < gridZ - 1; iz++) {
-    for (let ix = 0; ix < gridX - 1; ix++) {
+    for (let ix = 0; ix < cellsX; ix++) {
+      // Skip coarse cells replaced by the high-resolution conforming corridor mesh
+      if (corrLookup && corrLookup[iz * cellsX + ix] >= 0) continue;
       const a = iz * gridX + ix;
       const b = a + 1;
       const c = (iz + 1) * gridX + ix;
       const d = c + 1;
-      if (!skipTri(a, c, b)) {
-        indices.push(a, c, b);
-      }
-      if (!skipTri(b, c, d)) {
-        indices.push(b, c, d);
-      }
+      indices.push(a, c, b, b, c, d);
     }
   }
 
@@ -99,12 +134,313 @@ function makeFlatColoredTerrain(terrain: TerrainQuery, spline?: TrackSpline): TH
   return new THREE.Mesh(geom, mat);
 }
 
+interface PortalBox {
+  px: number;
+  py: number;
+  pz: number;
+  inX: number;
+  inZ: number;
+  rX: number;
+  rZ: number;
+}
+
+function collectPortalBoxes(splines: TrackSpline[]): PortalBox[] {
+  const boxes: PortalBox[] = [];
+  for (const sp of splines) {
+    for (const p of sp.tunnelPortals) {
+      const sign = p.isEntry ? 1 : -1;
+      const len = Math.hypot(p.tx, p.tz) || 1;
+      const inX = (p.tx / len) * sign;
+      const inZ = (p.tz / len) * sign;
+      const rX = -inZ;
+      const rZ = inX;
+      boxes.push({ px: p.x, py: p.y, pz: p.z, inX, inZ, rX, rZ });
+    }
+  }
+  return boxes;
+}
+
+function isInPortalCutout(x: number, z: number, portals: PortalBox[]): boolean {
+  for (let i = 0; i < portals.length; i++) {
+    const p = portals[i];
+    const dx = x - p.px;
+    const dz = z - p.pz;
+    const u = dx * p.inX + dz * p.inZ;
+    if (u >= -6.0 && u <= 12.0) {
+      const d = Math.abs(dx * p.rX + dz * p.rZ);
+      if (d < 13.5) return true;
+    }
+  }
+  return false;
+}
+
+/** High-resolution conforming corridor terrain (~6.7 m step), chunked into 22×22 coarse-cell blocks */
+function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THREE.Group {
+  const group = new THREE.Group();
+  const corr = terrain.corridor;
+  if (!corr || corr.cellCount === 0) return group;
+
+  const { halfSizeX, halfSizeZ, stepX, stepZ } = terrain.meta;
+  const sub = corr.sub;
+  const S1 = sub + 1;
+  const V = S1 * S1;
+  const fStepX = stepX / sub;
+  const fStepZ = stepZ / sub;
+  const portals = collectPortalBoxes(splines);
+
+  // Group corridor cells into spatial blocks for frustum culling
+  const blocks = new Map<string, number[]>();
+  for (let ci = 0; ci < corr.cellCount; ci++) {
+    const ix = corr.cellCoords[ci * 2];
+    const iz = corr.cellCoords[ci * 2 + 1];
+    const key = `${Math.floor(ix / CORRIDOR_BLOCK_CELLS)}_${Math.floor(iz / CORRIDOR_BLOCK_CELLS)}`;
+    let list = blocks.get(key);
+    if (!list) {
+      list = [];
+      blocks.set(key, list);
+    }
+    list.push(ci);
+  }
+
+  const mat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    flatShading: true,
+  });
+  const tmpColor = new THREE.Color();
+
+  for (const cellIndices of blocks.values()) {
+    const numCells = cellIndices.length;
+    const positions = new Float32Array(numCells * V * 3);
+    const colors = new Float32Array(numCells * V * 3);
+    const cutoutFlags = new Uint8Array(numCells * V);
+    const indices: number[] = [];
+
+    for (let bi = 0; bi < numCells; bi++) {
+      const ci = cellIndices[bi];
+      const ix = corr.cellCoords[ci * 2];
+      const iz = corr.cellCoords[ci * 2 + 1];
+      const cellX0 = -halfSizeX + ix * stepX;
+      const cellZ0 = -halfSizeZ + iz * stepZ;
+      const srcBase = ci * V;
+      const dstBase = bi * V;
+
+      // 1. Fill vertices, colors, and portal-cutout flags
+      for (let lz = 0; lz < S1; lz++) {
+        const vz = cellZ0 + lz * fStepZ;
+        const gz = iz * sub + lz;
+        for (let lx = 0; lx < S1; lx++) {
+          const vx = cellX0 + lx * fStepX;
+          const gx = ix * sub + lx;
+          const loc = lz * S1 + lx;
+          const h = corr.heights[srcBase + loc];
+          const vIdx = dstBase + loc;
+
+          positions[vIdx * 3] = vx;
+          positions[vIdx * 3 + 1] = h;
+          positions[vIdx * 3 + 2] = vz;
+
+          if (portals.length > 0 && isInPortalCutout(vx, vz, portals)) {
+            cutoutFlags[vIdx] = 1;
+          }
+
+          // Local fine slope for rock vs soil cut coloring
+          const hL = corr.heights[srcBase + lz * S1 + Math.max(0, lx - 1)];
+          const hR = corr.heights[srcBase + lz * S1 + Math.min(sub, lx + 1)];
+          const hU = corr.heights[srcBase + Math.max(0, lz - 1) * S1 + lx];
+          const hD = corr.heights[srcBase + Math.min(sub, lz + 1) * S1 + lx];
+          const dxSpan = (Math.min(sub, lx + 1) - Math.max(0, lx - 1)) * fStepX;
+          const dzSpan = (Math.min(sub, lz + 1) - Math.max(0, lz - 1)) * fStepZ;
+          const slope = Math.hypot((hR - hL) / dxSpan, (hD - hU) / dzSpan);
+
+          const kindByte = corr.kinds[srcBase + loc];
+          const earth = kindByte & 0x0f;
+          const land = kindByte >> 4;
+          const hash = Math.sin(gx * 12.9898 + gz * 78.233) * 43758.5453;
+          const jitter = (hash - Math.floor(hash) - 0.5) * 0.024;
+
+          if (earth === 3) {
+            tmpColor.copy(TMP_C_FORMATION);
+            tmpColor.r = Math.max(0, Math.min(1, tmpColor.r + jitter * 0.6));
+            tmpColor.g = Math.max(0, Math.min(1, tmpColor.g + jitter * 0.6));
+            tmpColor.b = Math.max(0, Math.min(1, tmpColor.b + jitter * 0.5));
+          } else if (earth === 1) {
+            tmpColor.copy(TMP_C_EMBANK);
+            tmpColor.r = Math.max(0, Math.min(1, tmpColor.r + jitter));
+            tmpColor.g = Math.max(0, Math.min(1, tmpColor.g + jitter));
+            tmpColor.b = Math.max(0, Math.min(1, tmpColor.b + jitter * 0.8));
+          } else if (earth === 2) {
+            if (slope > 0.72) {
+              tmpColor.copy(TMP_C_ROCK);
+            } else {
+              tmpColor.copy(TMP_C_CUT_SOIL);
+              if (slope > 0.45) tmpColor.lerp(TMP_C_ROCK, (slope - 0.45) / 0.27);
+            }
+            tmpColor.r = Math.max(0, Math.min(1, tmpColor.r + jitter));
+            tmpColor.g = Math.max(0, Math.min(1, tmpColor.g + jitter));
+            tmpColor.b = Math.max(0, Math.min(1, tmpColor.b + jitter * 0.8));
+          } else {
+            computeNaturalColor(h, slope, land, jitter, tmpColor);
+          }
+
+          colors[vIdx * 3] = tmpColor.r;
+          colors[vIdx * 3 + 1] = tmpColor.g;
+          colors[vIdx * 3 + 2] = tmpColor.b;
+        }
+      }
+
+      // 2. Emit adaptive-diagonal triangles matching triInterp()
+      for (let lz = 0; lz < sub; lz++) {
+        for (let lx = 0; lx < sub; lx++) {
+          const a = dstBase + lz * S1 + lx;
+          const b = a + 1;
+          const c = dstBase + (lz + 1) * S1 + lx;
+          const d = c + 1;
+
+          const h00 = corr.heights[srcBase + lz * S1 + lx];
+          const h10 = corr.heights[srcBase + lz * S1 + lx + 1];
+          const h01 = corr.heights[srcBase + (lz + 1) * S1 + lx];
+          const h11 = corr.heights[srcBase + (lz + 1) * S1 + lx + 1];
+
+          if (Math.abs(h10 - h01) <= Math.abs(h00 - h11)) {
+            if (!(cutoutFlags[a] || cutoutFlags[c] || cutoutFlags[b])) {
+              indices.push(a, c, b);
+            }
+            if (!(cutoutFlags[b] || cutoutFlags[c] || cutoutFlags[d])) {
+              indices.push(b, c, d);
+            }
+          } else {
+            if (!(cutoutFlags[a] || cutoutFlags[c] || cutoutFlags[d])) {
+              indices.push(a, c, d);
+            }
+            if (!(cutoutFlags[a] || cutoutFlags[d] || cutoutFlags[b])) {
+              indices.push(a, d, b);
+            }
+          }
+        }
+      }
+    }
+
+    if (indices.length === 0) continue;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+    geom.computeBoundingSphere();
+    group.add(new THREE.Mesh(geom, mat));
+  }
+
+  return group;
+}
+
+/**
+ * Cleanly stitches the terrain cutout around every tunnel portal:
+ * - Apron: approach cutting floor & side slopes extruded from u=-10 to the portal face (u=0)
+ * - Cap: hillside roof above the tunnel portal sloping from u=+11 down to the portal parapet (u=-1)
+ */
+function buildTunnelPortalTransitions(terrain: TerrainQuery, splines: TrackSpline[]): THREE.Group {
+  const group = new THREE.Group();
+  const portals = collectPortalBoxes(splines);
+  if (portals.length === 0) return group;
+
+  const apronPos: number[] = [];
+  const capPos: number[] = [];
+
+  const pushQuad = (
+    out: number[],
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    dx: number, dy: number, dz: number,
+  ) => {
+    out.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    out.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+  };
+
+  const dApron = [-15, -12, -9.5, -7.2, -5.5, 0, 5.5, 7.2, 9.5, 12, 15];
+  const dCap = [-15, -11.5, -8, -4.5, 0, 4.5, 8, 11.5, 15];
+
+  for (const p of portals) {
+    // 1. Approach apron (u = -13 .. +0.5)
+    const u0 = -13;
+    const u1 = 0.5;
+    const row0: [number, number, number][] = [];
+    const row1: [number, number, number][] = [];
+    for (const d of dApron) {
+      const x0 = p.px + p.inX * u0 + p.rX * d;
+      const z0 = p.pz + p.inZ * u0 + p.rZ * d;
+      const h0 = terrain.sampleRawHeight(x0, z0);
+      const y0 = Math.abs(d) <= 5.6 ? Math.min(h0, p.py - 0.68) : h0;
+      row0.push([x0, y0, z0]);
+
+      const x1 = p.px + p.inX * u1 + p.rX * d;
+      const z1 = p.pz + p.inZ * u1 + p.rZ * d;
+      const y1 = Math.abs(d) <= 5.6 ? p.py - 0.72 : Math.max(p.py - 0.72, y0);
+      row1.push([x1, y1, z1]);
+    }
+    for (let i = 0; i < dApron.length - 1; i++) {
+      const [a0, a1, a2] = row0[i];
+      const [b0, b1, b2] = row0[i + 1];
+      const [c0, c1, c2] = row1[i + 1];
+      const [d0, d1, d2] = row1[i];
+      pushQuad(apronPos, a0, a1, a2, b0, b1, b2, c0, c1, c2, d0, d1, d2);
+    }
+
+    // 2. Hillside roof cap above portal (u = -0.5 .. +13.0)
+    const cu0 = -0.5;
+    const cu1 = 13.0;
+    const cap0: [number, number, number][] = [];
+    const cap1: [number, number, number][] = [];
+    for (const d of dCap) {
+      const x1 = p.px + p.inX * cu1 + p.rX * d;
+      const z1 = p.pz + p.inZ * cu1 + p.rZ * d;
+      const h1 = terrain.sampleRawHeight(x1, z1);
+      const y1 = Math.abs(d) <= 7.5 ? Math.max(h1, p.py + 8.6) : h1;
+      cap1.push([x1, y1, z1]);
+
+      const x0 = p.px + p.inX * cu0 + p.rX * d;
+      const z0 = p.pz + p.inZ * cu0 + p.rZ * d;
+      const y0 =
+        Math.abs(d) <= 7.5
+          ? Math.max(p.py + 7.5, Math.min(y1, p.py + 12.9))
+          : Math.min(y1, terrain.sampleRawHeight(x0, z0));
+      cap0.push([x0, y0, z0]);
+    }
+    for (let i = 0; i < dCap.length - 1; i++) {
+      const [a0, a1, a2] = cap0[i];
+      const [b0, b1, b2] = cap0[i + 1];
+      const [c0, c1, c2] = cap1[i + 1];
+      const [d0, d1, d2] = cap1[i];
+      pushQuad(capPos, a0, a1, a2, b0, b1, b2, c0, c1, c2, d0, d1, d2);
+    }
+  }
+
+  const apronMat = new THREE.MeshLambertMaterial({
+    color: '#7c705b',
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const capMat = new THREE.MeshLambertMaterial({
+    color: '#5a7846',
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+
+  const apronMesh = makeChunkMesh(apronPos, apronMat);
+  if (apronMesh) group.add(apronMesh);
+  const capMesh = makeChunkMesh(capPos, capMat);
+  if (capMesh) group.add(capMesh);
+
+  return group;
+}
+
 function appendTriangulatedPolygon(
   flat: number[],
   terrain: TerrainQuery,
   yOffsetM: number,
   outPositions: number[],
-  spline?: TrackSpline,
+  splines: TrackSpline[],
+  useWaterMinY = false,
 ): void {
   if (flat.length < 6) return;
   const tris = earcut(flat);
@@ -117,13 +453,27 @@ function appendTriangulatedPolygon(
     const x1 = flat[i1], z1 = flat[i1 + 1];
     const x2 = flat[i2], z2 = flat[i2 + 1];
 
-    const y0 = terrain.sampleRawHeight(x0, z0) + yOffsetM;
-    const y1 = terrain.sampleRawHeight(x1, z1) + yOffsetM;
-    const y2 = terrain.sampleRawHeight(x2, z2) + yOffsetM;
+    const y0 =
+      (useWaterMinY
+        ? Math.min(terrain.sampleRawHeight(x0, z0), terrain.sampleCoarseHeight(x0, z0))
+        : terrain.sampleRawHeight(x0, z0)) + yOffsetM;
+    const y1 =
+      (useWaterMinY
+        ? Math.min(terrain.sampleRawHeight(x1, z1), terrain.sampleCoarseHeight(x1, z1))
+        : terrain.sampleRawHeight(x1, z1)) + yOffsetM;
+    const y2 =
+      (useWaterMinY
+        ? Math.min(terrain.sampleRawHeight(x2, z2), terrain.sampleCoarseHeight(x2, z2))
+        : terrain.sampleRawHeight(x2, z2)) + yOffsetM;
 
-    if (spline && spline.triangleCutsTunnel(x0, y0, z0, x1, y1, z1, x2, y2, z2)) {
-      continue;
+    let cuts = false;
+    for (let s = 0; s < splines.length; s++) {
+      if (splines[s].triangleCutsTunnel(x0, y0, z0, x1, y1, z1, x2, y2, z2)) {
+        cuts = true;
+        break;
+      }
     }
+    if (cuts) continue;
 
     const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
     if (crossY < 0) {
@@ -240,10 +590,15 @@ function buildCorridorLandmarks(terrain: TerrainQuery): THREE.Group {
   return group;
 }
 
-/** Phase 1 (instant): flat-shaded corridor terrain mesh + landmarks */
-export function buildBaseTerrainWorld(terrain: TerrainQuery, spline?: TrackSpline): THREE.Group {
+/** Phase 1 (instant): coarse + fine conforming corridor terrain meshes, portal transitions & landmarks */
+export function buildBaseTerrainWorld(
+  terrain: TerrainQuery,
+  splines: TrackSpline[] = [],
+): THREE.Group {
   const world = new THREE.Group();
-  world.add(makeFlatColoredTerrain(terrain, spline));
+  world.add(makeFlatColoredTerrain(terrain));
+  world.add(makeCorridorTerrain(terrain, splines));
+  world.add(buildTunnelPortalTransitions(terrain, splines));
   world.add(buildCorridorLandmarks(terrain));
   return world;
 }
@@ -255,7 +610,7 @@ export async function appendInfraWorldAsync(
   infra: InfraData,
   focusX: number,
   focusZ: number,
-  spline?: TrackSpline,
+  splines: TrackSpline[] = [],
 ): Promise<void> {
   interface InfraBucket {
     water: number[][];
@@ -417,7 +772,7 @@ export async function appendInfraWorldAsync(
 
     if (b.water.length > 0) {
       const pos: number[] = [];
-      for (const poly of b.water) appendTriangulatedPolygon(poly, terrain, 0.22, pos, spline);
+      for (const poly of b.water) appendTriangulatedPolygon(poly, terrain, 0.22, pos, splines, true);
       const mesh = makeChunkMesh(pos, waterMat);
       if (mesh) chunkGroup.add(mesh);
     }
@@ -425,7 +780,14 @@ export async function appendInfraWorldAsync(
     if (b.waterways.length > 0) {
       const pos: number[] = [];
       for (const ww of b.waterways) {
-        appendSmoothRibbon(ww, 7.5, (x, z) => terrain.sampleRawHeight(x, z) + 0.2, pos, 1, 10);
+        appendSmoothRibbon(
+          ww,
+          7.5,
+          (x, z) => Math.min(terrain.sampleRawHeight(x, z), terrain.sampleCoarseHeight(x, z)) + 0.2,
+          pos,
+          1,
+          10,
+        );
       }
       const mesh = makeChunkMesh(pos, riverMat);
       if (mesh) chunkGroup.add(mesh);
@@ -433,24 +795,28 @@ export async function appendInfraWorldAsync(
 
     if (b.roads.length > 0) {
       const rdPos: Record<'m' | 't' | 'p' | 's' | 'u' | 'r', number[]> = { m: [], t: [], p: [], s: [], u: [], r: [] };
-      const ovCoords = spline
-        ? (spline.route.roadOverpasses ?? []).map((ov) => {
-            const smp = spline.sample(ov.s, 0);
-            return [smp.x, smp.z] as const;
-          })
-        : [];
+      const ovCoords: [number, number][] = [];
+      for (const sp of splines) {
+        for (const ov of sp.route.roadOverpasses ?? []) {
+          const smp = sp.sample(ov.s, 0);
+          ovCoords.push([smp.x, smp.z]);
+        }
+      }
       for (const rd of b.roads) {
         const tier = tierMap.get(rd.c);
         if (!tier) continue;
-        // Skip ribbons near tunnel portals or 3D road overpasses
-        if (spline) {
+        // Skip ribbons near tunnel portals or 3D road overpasses on any spline
+        if (splines.length > 0) {
           let skip = false;
           for (let k = 0; k < rd.p.length; k += 2) {
             const rx = rd.p[k], rz = rd.p[k + 1];
-            if (spline.isNearTunnelPortal(rx, rz, 68)) {
-              skip = true;
-              break;
+            for (let s = 0; s < splines.length; s++) {
+              if (splines[s].isNearTunnelPortal(rx, rz, 68)) {
+                skip = true;
+                break;
+              }
             }
+            if (skip) break;
             if (rd.c !== 'r') {
               for (let o = 0; o < ovCoords.length; o++) {
                 const dx = rx - ovCoords[o][0];
@@ -489,78 +855,20 @@ export async function appendInfraWorldAsync(
   }
 }
 
-/** Phase 3: forests & urban ground footprints */
+/**
+ * Phase 3: forest & urban landcover is now baked directly into the coarse + conforming corridor
+ * terrain vertex colors (eliminating floating / hill-slicing earcut ground overlays).
+ * CoverData is still retained for the 2D navigation map.
+ */
 export async function appendCoverWorldAsync(
-  parent: THREE.Group,
-  terrain: TerrainQuery,
-  cover: CoverData,
-  focusX: number,
-  focusZ: number,
-  spline?: TrackSpline,
+  _parent: THREE.Group,
+  _terrain: TerrainQuery,
+  _cover: CoverData,
+  _focusX: number,
+  _focusZ: number,
+  _splines?: TrackSpline[],
 ): Promise<void> {
-  const buckets = new Map<string, { forest: number[][]; urban: number[][] }>();
-  const getBucket = (x: number, z: number) => {
-    const k = getChunkKey(x, z);
-    let b = buckets.get(k);
-    if (!b) {
-      b = { forest: [], urban: [] };
-      buckets.set(k, b);
-    }
-    return b;
-  };
-
-  for (const poly of cover.forest) {
-    if (poly.length >= 6) getBucket(poly[0], poly[1]).forest.push(poly);
-  }
-  for (const poly of cover.urban) {
-    if (poly.length >= 6) getBucket(poly[0], poly[1]).urban.push(poly);
-  }
-
-  const entries = [...buckets.entries()].sort((a, b) => {
-    const [ax, az] = chunkCenterFromKey(a[0]);
-    const [bx, bz] = chunkCenterFromKey(b[0]);
-    return Math.hypot(ax - focusX, az - focusZ) - Math.hypot(bx - focusX, bz - focusZ);
-  });
-
-  const forestMat = new THREE.MeshLambertMaterial({
-    color: '#3c6338',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-  const urbanMat = new THREE.MeshLambertMaterial({
-    color: '#b09986',
-    flatShading: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-
-  let sliceStart = performance.now();
-  for (let i = 0; i < entries.length; i++) {
-    const [, b] = entries[i];
-    const chunkGroup = new THREE.Group();
-
-    if (b.forest.length > 0) {
-      const pos: number[] = [];
-      for (const poly of b.forest) appendTriangulatedPolygon(poly, terrain, 0.14, pos, spline);
-      const m = makeChunkMesh(pos, forestMat);
-      if (m) chunkGroup.add(m);
-    }
-    if (b.urban.length > 0) {
-      const pos: number[] = [];
-      for (const poly of b.urban) appendTriangulatedPolygon(poly, terrain, 0.18, pos, spline);
-      const m = makeChunkMesh(pos, urbanMat);
-      if (m) chunkGroup.add(m);
-    }
-
-    if (chunkGroup.children.length > 0) parent.add(chunkGroup);
-    if (performance.now() - sliceStart > 8) {
-      await nextFrameYield();
-      sliceStart = performance.now();
-    }
-  }
+  // No-op: landcover baked into terrain vertex colors
 }
 
 interface BuildingCell {

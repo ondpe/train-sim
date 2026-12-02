@@ -118,7 +118,7 @@ export class TrainPhysics {
   constructor(spec: TrainSpec, spline: TrackSpline) {
     this.spec = spec;
     this.spline = spline;
-    this.lastSample = spline.sample(this.s, spline.getTrackLateralOffset(this.trackIndex));
+    this.lastSample = spline.sample(this.s, spline.laneOffset(this.trackIndex, this.s));
     this.allocateCarPoses();
   }
 
@@ -160,7 +160,7 @@ export class TrainPhysics {
     this.tractiveEffortN = 0;
     this.brakeForceN = 0;
     this.prevFrontS = this.getFrontNoseS();
-    this.lastSample = this.spline.sample(this.s, this.spline.getTrackLateralOffset(this.trackIndex));
+    this.lastSample = this.spline.sample(this.s, this.spline.laneOffset(this.trackIndex, this.s));
     this.updateCarPoses();
   }
 
@@ -184,7 +184,7 @@ export class TrainPhysics {
   ): void {
     this.simTime += dt;
     const sp = this.spec;
-    const latOff = this.spline.getTrackLateralOffset(this.trackIndex);
+    const latOff = this.spline.laneOffset(this.trackIndex, this.s);
     const sample = this.spline.sample(this.s, latOff);
     this.lastSample = sample;
 
@@ -376,7 +376,6 @@ export class TrainPhysics {
     let totalLen = 0;
     for (let i = 0; i < cars.length; i++) totalLen += cars[i].lengthM + (i > 0 ? gapM : 0);
 
-    const latOff = this.spline.getTrackLateralOffset(this.trackIndex);
     let cursorFromFront = 0;
 
     for (let i = 0; i < cars.length; i++) {
@@ -388,9 +387,9 @@ export class TrainPhysics {
       const frontBogieS = carS + this.serviceDir * car.bogieOffsetM;
       const rearBogieS = carS - this.serviceDir * car.bogieOffsetM;
 
-      const smpFront = this.spline.sample(frontBogieS, latOff);
-      const smpRear = this.spline.sample(rearBogieS, latOff);
-      const smpMid = this.spline.sample(carS, latOff);
+      const smpFront = this.spline.sample(frontBogieS, this.spline.laneOffset(this.trackIndex, frontBogieS));
+      const smpRear = this.spline.sample(rearBogieS, this.spline.laneOffset(this.trackIndex, rearBogieS));
+      const smpMid = this.spline.sample(carS, this.spline.laneOffset(this.trackIndex, carS));
 
       const pose = this.carPoses[i];
       pose.frontBogiePos.set(smpFront.x, smpFront.y, smpFront.z);

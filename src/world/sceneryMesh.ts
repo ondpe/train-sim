@@ -3,11 +3,22 @@ import type { TrackSpline } from '../rail/trackSpline';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type { SignalAspect } from '../rail/timetable';
 
+export interface SignalsWorldHandle {
+  group: THREE.Group;
+  updateSignals(getAspect: (signalId: string) => SignalAspect): void;
+}
+
 export interface SceneryWorldHandle {
   group: THREE.Group;
   updateSignals(getAspect: (signalId: string) => SignalAspect): void;
-  updateCrossings(trainS: number, timeSec: number): void;
+  updateCrossings(trainS: number | null, timeSec: number): void;
   updateLod(camPos: THREE.Vector3): void;
+}
+
+export interface SceneryWorldOptions {
+  skipSignals?: boolean;
+  /** Skip trees within the first N meters (e.g. near a junction switch on a branch) */
+  skipStartTreesM?: number;
 }
 
 interface SignalUnit {
@@ -151,32 +162,22 @@ function createCzechSpeedSign(
 }
 
 /**
- * Trackside railway furniture & generic low-poly Czech scenery:
- * - Dynamic Czech light signals (návěstidla) reflecting live TimetableService aspects
- * - Readable Czech Speed Limit Signs (rychlostníky) placed after EVERY station & at EVERY speed change,
- *   plus yellow triangular warning signs (předvěstníky) 350 m before speed drops
- * - Animated level crossings (PZZ) with lowering barriers & flashing red lights
- * - Kilometer posts (kilometrovníky) & LOD instanced low-poly Czech trees
+ * Build dynamic Czech light signals (návěstidla) for a route spline.
+ * Kept separate from static scenery so a shared multi-line world can toggle per-route
+ * timetable signals cleanly without rebuilding tracks or terrain.
  */
-export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): SceneryWorldHandle {
+export function buildSignalsWorld(spline: TrackSpline): SignalsWorldHandle {
   const group = new THREE.Group();
   const signalUnits: SignalUnit[] = [];
-  const crossingUnits: CrossingUnit[] = [];
-  const treeChunks: TreeChunk[] = [];
 
-  const halfSp = spline.halfTrackSpacingM;
-  const dummy = new THREE.Object3D();
-
-  // 1. Dynamic Czech Light Signals (Návěstidla)
   const mastGreyMat = new THREE.MeshLambertMaterial({ color: '#64707c', flatShading: true });
   const mastRedMat = new THREE.MeshLambertMaterial({ color: '#d93829', flatShading: true });
   const mastWhiteMat = new THREE.MeshLambertMaterial({ color: '#eef2f6', flatShading: true });
   const headBlackMat = new THREE.MeshLambertMaterial({ color: '#181d23', flatShading: true });
-  const yellowSignMat = new THREE.MeshLambertMaterial({ color: '#facc15', flatShading: true });
   const lensGeo = new THREE.CircleGeometry(0.16, 8);
 
   for (const sig of spline.route.signals) {
-    const trackLat = spline.getTrackLateralOffset(sig.trackIndex);
+    const trackLat = spline.laneOffset(sig.trackIndex, sig.s);
     const sigLat = trackLat + sig.dir * 2.55;
     const smp = spline.sample(sig.s, sigLat);
     const yaw = Math.atan2(-smp.tx * sig.dir, -smp.tz * sig.dir);
@@ -218,6 +219,51 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
     group.add(sigGroup);
     signalUnits.push({ id: sig.id, greenMat, yellowMat, redMat, lastAspect: null });
   }
+
+  return {
+    group,
+    updateSignals(getAspect: (signalId: string) => SignalAspect) {
+      for (let i = 0; i < signalUnits.length; i++) {
+        const u = signalUnits[i];
+        const asp = getAspect(u.id);
+        if (asp === u.lastAspect) continue;
+        u.lastAspect = asp;
+        u.greenMat.color.copy(asp === 'green' ? COLOR_GREEN : COLOR_OFF);
+        u.yellowMat.color.copy(asp === 'yellow' ? COLOR_YELLOW : COLOR_OFF);
+        u.redMat.color.copy(asp === 'red' ? COLOR_RED : COLOR_OFF);
+      }
+    },
+  };
+}
+
+/**
+ * Trackside railway furniture & generic low-poly Czech scenery:
+ * - Optional dynamic Czech light signals (návěstidla) reflecting live TimetableService aspects
+ * - Readable Czech Speed Limit Signs (rychlostníky) placed after EVERY station & at EVERY speed change,
+ *   plus yellow triangular warning signs (předvěstníky) 350 m before speed drops
+ * - Animated level crossings (PZZ) with lowering barriers & flashing red lights
+ * - Kilometer posts (kilometrovníky) & LOD instanced low-poly Czech trees
+ */
+export function buildSceneryWorld(
+  spline: TrackSpline,
+  terrain: TerrainQuery,
+  opts: SceneryWorldOptions = {},
+): SceneryWorldHandle {
+  const group = new THREE.Group();
+  const crossingUnits: CrossingUnit[] = [];
+  const treeChunks: TreeChunk[] = [];
+
+  const halfSp = spline.halfTrackSpacingM;
+  const dummy = new THREE.Object3D();
+
+  const mastGreyMat = new THREE.MeshLambertMaterial({ color: '#64707c', flatShading: true });
+  const mastWhiteMat = new THREE.MeshLambertMaterial({ color: '#eef2f6', flatShading: true });
+  const headBlackMat = new THREE.MeshLambertMaterial({ color: '#181d23', flatShading: true });
+  const yellowSignMat = new THREE.MeshLambertMaterial({ color: '#facc15', flatShading: true });
+
+  // 1. Optional dynamic Czech Light Signals (Návěstidla)
+  const embeddedSignals = opts.skipSignals ? null : buildSignalsWorld(spline);
+  if (embeddedSignals) group.add(embeddedSignals.group);
 
   // 2. Readable Czech Speed Limit Signs (Rychlostníky) — after EVERY station & at EVERY speed change (both directions!)
   const placeSpeedSign = (s: number, dir: 1 | -1, speedKmh: number, isWarning: boolean) => {
@@ -397,7 +443,9 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
 
     const densityStep = s0 < 4800 ? 48 : 22;
 
+    const skipTreesUntil = opts.skipStartTreesM ?? 0;
     for (let s = s0; s < s1; s += densityStep) {
+      if (s < skipTreesUntil) continue;
       const smp = spline.sample(s, 0);
       if (smp.structure === 'tunnel' || smp.structure === 'bridge') continue;
       const inStation = nearStationOrCrossing(s);
@@ -486,22 +534,13 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
   return {
     group,
     updateSignals(getAspect: (signalId: string) => SignalAspect) {
-      for (let i = 0; i < signalUnits.length; i++) {
-        const u = signalUnits[i];
-        const asp = getAspect(u.id);
-        if (asp === u.lastAspect) continue;
-        u.lastAspect = asp;
-        u.greenMat.color.copy(asp === 'green' ? COLOR_GREEN : COLOR_OFF);
-        u.yellowMat.color.copy(asp === 'yellow' ? COLOR_YELLOW : COLOR_OFF);
-        u.redMat.color.copy(asp === 'red' ? COLOR_RED : COLOR_OFF);
-      }
+      embeddedSignals?.updateSignals(getAspect);
     },
-    updateCrossings(trainS: number, timeSec: number) {
+    updateCrossings(trainS: number | null, timeSec: number) {
       const blink = Math.floor(timeSec * 2.2) % 2 === 0;
       for (let i = 0; i < crossingUnits.length; i++) {
         const cu = crossingUnits[i];
-        const dist = Math.abs(cu.s - trainS);
-        const active = dist < 720;
+        const active = trainS !== null && Math.abs(cu.s - trainS) < 720;
         const targetAngle = active ? 0 : 1.35;
         cu.armL.rotation.x += (-targetAngle - cu.armL.rotation.x) * 0.08;
         cu.armR.rotation.x += (targetAngle - cu.armR.rotation.x) * 0.08;

@@ -105,7 +105,7 @@ export function buildServicePresets(routes: RouteData[]): ServicePreset[] {
           code: 'Os S65',
           label: 'Os S65 • Praha-Řepy → Praha hl.n. (Semmering)',
           dir: -1,
-          trackIndex: 0,
+          trackIndex: 1,
           stopIds: revIds,
           startHour: 9.5,
           dwellSec: 30,

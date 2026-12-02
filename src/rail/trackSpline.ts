@@ -197,8 +197,36 @@ export class TrackSpline {
     }
   }
 
+  /**
+   * Smooth lateral offset for trackIndex at arc-length `s` (m).
+   * Uses `route.lanes` keyframes (smoothstep interpolation) when present, e.g. for
+   * Line 122 sharing double-track trunk up to Smíchov-jih junction and smoothly crossing over.
+   */
+  laneOffset(trackIndex: 0 | 1, s: number): number {
+    const lanes = this.route.lanes;
+    if (lanes && lanes.length > 0) {
+      if (s <= lanes[0].s) return lanes[0].o[trackIndex];
+      const last = lanes[lanes.length - 1];
+      if (s >= last.s) return last.o[trackIndex];
+      for (let i = 0; i < lanes.length - 1; i++) {
+        const a = lanes[i];
+        const b = lanes[i + 1];
+        if (s <= b.s) {
+          const span = Math.max(1e-4, b.s - a.s);
+          const t = Math.max(0, Math.min(1, (s - a.s) / span));
+          const u = t * t * (3 - 2 * t);
+          return a.o[trackIndex] + (b.o[trackIndex] - a.o[trackIndex]) * u;
+        }
+      }
+      return last.o[trackIndex];
+    }
+    if (this.trackCount === 1) return 0;
+    return trackIndex === 0 ? this.halfTrackSpacingM : -this.halfTrackSpacingM;
+  }
+
   /** Lateral offset for right-hand running Czech double track (0 on single-track routes) */
-  getTrackLateralOffset(trackIndex: 0 | 1): number {
+  getTrackLateralOffset(trackIndex: 0 | 1, s?: number): number {
+    if (s !== undefined) return this.laneOffset(trackIndex, s);
     if (this.trackCount === 1) return 0;
     return trackIndex === 0 ? this.halfTrackSpacingM : -this.halfTrackSpacingM;
   }
@@ -390,7 +418,7 @@ export class TrackSpline {
 
   /** Fast helper to sample a Three.js position vector on a given track */
   samplePosition(s: number, trackIndex: 0 | 1, out: THREE.Vector3, yOffset = 0): THREE.Vector3 {
-    const smp = this.sample(s, this.getTrackLateralOffset(trackIndex));
+    const smp = this.sample(s, this.getTrackLateralOffset(trackIndex, s));
     return out.set(smp.x, smp.y + yOffset, smp.z);
   }
 

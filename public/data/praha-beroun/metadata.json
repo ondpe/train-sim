@@ -1,14 +1,18 @@
 {
-  "region": "Koridor Praha hl.n. – Beroun & Praha-Řepy (36×26 km)",
+  "region": "Sdílená síť Praha hl.n. – Smíchov – Beroun & Smíchov – Praha-Řepy (36×26 km)",
   "originLat": 49.995,
   "originLon": 14.255,
   "halfSizeX": 18000,
   "halfSizeZ": 13000,
   "gridX": 541,
   "gridZ": 391,
-  "stepX": 66.67,
-  "stepZ": 66.67,
+  "stepX": 66.667,
+  "stepZ": 66.667,
   "elevationScale": 0.1,
   "minElevM": 180,
-  "maxElevM": 566.1
+  "maxElevM": 566.1,
+  "corridor": {
+    "sub": 10,
+    "cells": 3328
+  }
 }
