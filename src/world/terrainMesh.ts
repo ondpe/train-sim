@@ -63,10 +63,11 @@ function makeFlatColoredTerrain(terrain: TerrainQuery, spline?: TrackSpline): TH
   const indices: number[] = [];
   const skipTri = (i0: number, i1: number, i2: number): boolean => {
     if (!spline) return false;
-    const cx = (positions[i0 * 3] + positions[i1 * 3] + positions[i2 * 3]) / 3;
-    const cy = Math.min(positions[i0 * 3 + 1], positions[i1 * 3 + 1], positions[i2 * 3 + 1]);
-    const cz = (positions[i0 * 3 + 2] + positions[i1 * 3 + 2] + positions[i2 * 3 + 2]) / 3;
-    return spline.cutsTunnelBore(cx, cy, cz);
+    return spline.triangleCutsTunnel(
+      positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2],
+      positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2],
+      positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2],
+    );
   };
 
   for (let iz = 0; iz < gridZ - 1; iz++) {
@@ -120,11 +121,8 @@ function appendTriangulatedPolygon(
     const y1 = terrain.sampleRawHeight(x1, z1) + yOffsetM;
     const y2 = terrain.sampleRawHeight(x2, z2) + yOffsetM;
 
-    if (spline) {
-      const cx = (x0 + x1 + x2) / 3;
-      const cz = (z0 + z1 + z2) / 3;
-      const minY = Math.min(y0, y1, y2);
-      if (spline.cutsTunnelBore(cx, minY, cz)) continue;
+    if (spline && spline.triangleCutsTunnel(x0, y0, z0, x1, y1, z1, x2, y2, z2)) {
+      continue;
     }
 
     const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
@@ -312,13 +310,28 @@ export async function appendInfraWorldAsync(
   });
 
   const roadTiers: {
-    key: 'm' | 't' | 'p' | 's' | 'r';
+    key: 'm' | 't' | 'p' | 's' | 'u' | 'r';
     halfW: number;
     yOff: number;
     mat: THREE.Material;
     smoothIters: number;
     minSegM: number;
   }[] = [
+    {
+      key: 'u',
+      halfW: 2.6,
+      yOff: 0.24,
+      smoothIters: 0,
+      minSegM: 8,
+      mat: new THREE.MeshLambertMaterial({
+        color: '#888f99',
+        flatShading: true,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -3.5,
+        polygonOffsetUnits: -3.5,
+      }),
+    },
     {
       key: 's',
       halfW: 3.6,
@@ -381,12 +394,12 @@ export async function appendInfraWorldAsync(
     },
     {
       key: 'r',
-      halfW: 2.2,
-      yOff: 0.16,
+      halfW: 1.9,
+      yOff: 0.2,
       smoothIters: 0,
       minSegM: 10,
       mat: new THREE.MeshLambertMaterial({
-        color: '#524942',
+        color: '#5a5048',
         flatShading: true,
         side: THREE.DoubleSide,
         polygonOffset: true,
@@ -419,7 +432,7 @@ export async function appendInfraWorldAsync(
     }
 
     if (b.roads.length > 0) {
-      const rdPos: Record<'m' | 't' | 'p' | 's' | 'r', number[]> = { m: [], t: [], p: [], s: [], r: [] };
+      const rdPos: Record<'m' | 't' | 'p' | 's' | 'u' | 'r', number[]> = { m: [], t: [], p: [], s: [], u: [], r: [] };
       const ovCoords = spline
         ? (spline.route.roadOverpasses ?? []).map((ov) => {
             const smp = spline.sample(ov.s, 0);
@@ -429,12 +442,12 @@ export async function appendInfraWorldAsync(
       for (const rd of b.roads) {
         const tier = tierMap.get(rd.c);
         if (!tier) continue;
-        // Skip ribbons near tunnel portals, 3D road overpasses, or duplicate OSM rails overlapping our 3D Line 171
+        // Skip ribbons near tunnel portals or 3D road overpasses
         if (spline) {
           let skip = false;
           for (let k = 0; k < rd.p.length; k += 2) {
             const rx = rd.p[k], rz = rd.p[k + 1];
-            if (spline.isNearTunnelPortal(rx, rz, 65)) {
+            if (spline.isNearTunnelPortal(rx, rz, 68)) {
               skip = true;
               break;
             }
@@ -452,8 +465,6 @@ export async function appendInfraWorldAsync(
           }
           if (skip) continue;
         }
-        // Skip OSM background rail strips (our 3D double-track Line 171 renders rails cleanly)
-        if (rd.c === 'r') continue;
         const yOff = tier.yOff;
         appendSmoothRibbon(
           rd.p,
@@ -557,6 +568,7 @@ interface BuildingCell {
   cz: number;
   indices: number[];
   mesh: THREE.InstancedMesh | null;
+  roofMesh: THREE.InstancedMesh | null;
 }
 
 export interface PerformanceStats {
@@ -567,7 +579,7 @@ export interface PerformanceStats {
   buildingRadiusKm: number;
 }
 
-/** Lazy FPS-adaptive 3D OSM buildings along the Praha hl.n. – Beroun corridor */
+/** Lazy FPS-adaptive 3D OSM buildings with low-poly Czech pitched terracotta roofs */
 export class AdaptiveBuildingsManager {
   readonly group = new THREE.Group();
   mode: BuildingMode = 'auto';
@@ -577,22 +589,33 @@ export class AdaptiveBuildingsManager {
   private readonly cells: BuildingCell[] = [];
 
   private readonly boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  private readonly roofGeo: THREE.BufferGeometry;
   private readonly mat = new THREE.MeshLambertMaterial({ flatShading: true });
   private readonly dummy = new THREE.Object3D();
   private readonly color = new THREE.Color();
 
-  private readonly cCenter1 = new THREE.Color('#c89878');
-  private readonly cCenter2 = new THREE.Color('#d4b68c');
-  private readonly cPanel = new THREE.Color('#b6bcc4');
-  private readonly cSuburb = new THREE.Color('#c5ad96');
-  private readonly cIndustrial = new THREE.Color('#97a1ac');
-  private readonly cTower = new THREE.Color('#86a4bd');
+  private readonly cCenter1 = new THREE.Color('#d8b48a');
+  private readonly cCenter2 = new THREE.Color('#e2ccb0');
+  private readonly cPanel = new THREE.Color('#bcc2ca');
+  private readonly cSuburb1 = new THREE.Color('#e2dacb');
+  private readonly cSuburb2 = new THREE.Color('#d6cab6');
+  private readonly cIndustrial = new THREE.Color('#9aa3ae');
+  private readonly cTower = new THREE.Color('#8ea9c0');
+  private readonly cRoofRed = new THREE.Color('#9e4232');
+  private readonly cRoofBrown = new THREE.Color('#7a3e30');
+  private readonly cRoofSlate = new THREE.Color('#47525e');
 
   private emaDt = 1 / 60;
-  private evalAccum = 0;
-  private adaptiveDensity = 0.8;
-  private adaptiveRadiusM = 4500;
+  private evalAccum = 1.0;
+  private adaptiveDensity = 0.9;
+  private adaptiveRadiusM = 4800;
   private activeBuildings = 0;
+
+  constructor() {
+    // 4-sided hipped roof whose square base is exactly 1.0 x 1.0 (matches boxGeo 1:1!)
+    this.roofGeo = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4);
+    this.roofGeo.rotateY(Math.PI * 0.25);
+  }
 
   loadBuffer(buildingsBuffer: ArrayBuffer): void {
     const count = Math.floor(buildingsBuffer.byteLength / 20);
@@ -616,6 +639,7 @@ export class AdaptiveBuildingsManager {
           cz: (gz + 0.5) * BLDG_CELL_M,
           indices: [],
           mesh: null,
+          roofMesh: null,
         };
         map.set(key, cell);
       }
@@ -624,6 +648,7 @@ export class AdaptiveBuildingsManager {
 
     this.cells.length = 0;
     for (const c of map.values()) this.cells.push(c);
+    this.evalAccum = 1.0; // build visible cells on the very next frame!
   }
 
   setMode(mode: BuildingMode): void {
@@ -632,8 +657,8 @@ export class AdaptiveBuildingsManager {
       this.adaptiveDensity = 1.0;
       this.adaptiveRadiusM = 8000;
     } else if (mode === 'auto') {
-      this.adaptiveDensity = Math.max(0.55, this.adaptiveDensity);
-      this.adaptiveRadiusM = Math.max(4000, this.adaptiveRadiusM);
+      this.adaptiveDensity = Math.max(0.65, this.adaptiveDensity);
+      this.adaptiveRadiusM = Math.max(4200, this.adaptiveRadiusM);
     }
   }
 
@@ -641,6 +666,7 @@ export class AdaptiveBuildingsManager {
     if (!this.dv || cell.mesh) return;
     const n = cell.indices.length;
     const mesh = new THREE.InstancedMesh(this.boxGeo, this.mat, n);
+    const roofMesh = new THREE.InstancedMesh(this.roofGeo, this.mat, n);
 
     let minY = Infinity;
     let maxY = -Infinity;
@@ -653,46 +679,71 @@ export class AdaptiveBuildingsManager {
       const d = this.dv.getInt16(o + 12, true) * 0.1;
       const h = this.dv.getInt16(o + 14, true) * 0.1;
       const yaw = this.dv.getInt16(o + 16, true) * 0.001;
-      const isCenter = this.dv.getInt16(o + 18, true);
+      const styleCode = this.dv.getInt16(o + 18, true);
 
       const sink = 4;
-      const totalH = h + sink;
-      const midY = baseY - sink + totalH * 0.5;
+      const hasPitchedRoof = styleCode === 0 || styleCode === 1;
+      const roofH = hasPitchedRoof ? Math.min(4.2, Math.max(1.8, Math.min(w, d) * 0.28)) : 0;
+      const wallH = Math.max(3.0, h - roofH * 0.55);
+      const totalWallH = wallH + sink;
+      const midY = baseY - sink + totalWallH * 0.5;
       if (baseY < minY) minY = baseY;
-      if (baseY + h > maxY) maxY = baseY + h;
+      if (baseY + h + roofH > maxY) maxY = baseY + h + roofH;
 
       this.dummy.position.set(cx, midY, cz);
       this.dummy.rotation.set(0, -yaw, 0);
-      this.dummy.scale.set(w, totalH, d);
+      this.dummy.scale.set(w, totalWallH, d);
       this.dummy.updateMatrix();
       mesh.setMatrixAt(k, this.dummy.matrix);
 
       const hHash = Math.abs(cx * 31 + cz * 17) % 100;
-      if (h > 36) {
-        this.color.copy(this.cTower);
-      } else if (w * d > 1500 && h < 16) {
+      if (styleCode === 3 || h > 34) {
+        this.color.copy(h > 36 ? this.cTower : this.cPanel);
+      } else if (styleCode === 2) {
         this.color.copy(this.cIndustrial);
-      } else if (isCenter) {
+      } else if (styleCode === 1) {
         this.color.copy(hHash < 55 ? this.cCenter1 : this.cCenter2);
-      } else if (h >= 16) {
-        this.color.copy(this.cPanel);
       } else {
-        this.color.copy(hHash < 55 ? this.cSuburb : this.cPanel);
+        this.color.copy(hHash < 55 ? this.cSuburb1 : this.cSuburb2);
       }
-      const shade = 0.92 + (hHash / 100) * 0.16;
+      const shade = 0.92 + (hHash / 100) * 0.14;
       this.color.multiplyScalar(shade);
       mesh.setColorAt(k, this.color);
+
+      // Pitched Czech terracotta / slate roof (zero-scaled for flat industrial & panelák buildings)
+      if (hasPitchedRoof) {
+        this.dummy.position.set(cx, baseY + wallH + roofH * 0.5, cz);
+        this.dummy.rotation.set(0, -yaw, 0);
+        this.dummy.scale.set(w * 1.04, roofH, d * 1.04);
+        this.dummy.updateMatrix();
+        roofMesh.setMatrixAt(k, this.dummy.matrix);
+        this.color.copy(hHash < 62 ? this.cRoofRed : hHash < 86 ? this.cRoofBrown : this.cRoofSlate);
+        this.color.multiplyScalar(0.9 + (hHash % 20) * 0.01);
+        roofMesh.setColorAt(k, this.color);
+      } else {
+        this.dummy.position.set(cx, baseY, cz);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        roofMesh.setMatrixAt(k, this.dummy.matrix);
+        roofMesh.setColorAt(k, this.cRoofSlate);
+      }
     }
 
     mesh.instanceMatrix.needsUpdate = true;
+    roofMesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.boundingSphere = new THREE.Sphere(
+    if (roofMesh.instanceColor) roofMesh.instanceColor.needsUpdate = true;
+    const sphere = new THREE.Sphere(
       new THREE.Vector3(cell.cx, (minY + maxY) * 0.5, cell.cz),
       BLDG_CELL_M * 0.78,
     );
+    mesh.boundingSphere = sphere;
+    roofMesh.boundingSphere = sphere;
     mesh.frustumCulled = true;
+    roofMesh.frustumCulled = true;
     cell.mesh = mesh;
-    this.group.add(mesh);
+    cell.roofMesh = roofMesh;
+    this.group.add(mesh, roofMesh);
   }
 
   update(frameDt: number, camPos: THREE.Vector3, effectiveVisibilityM: number): void {
@@ -714,15 +765,15 @@ export class AdaptiveBuildingsManager {
     }
 
     if (this.mode === 'auto') {
-      if (fps >= 50) {
+      if (fps >= 48) {
         this.adaptiveDensity = Math.min(1.0, this.adaptiveDensity + 0.08);
         this.adaptiveRadiusM = Math.min(7500, this.adaptiveRadiusM + 600);
-      } else if (fps < 26) {
-        this.adaptiveDensity = Math.max(0.1, this.adaptiveDensity - 0.22);
-        this.adaptiveRadiusM = Math.max(2500, this.adaptiveRadiusM - 1000);
-      } else if (fps < 40) {
-        this.adaptiveDensity = Math.max(0.25, this.adaptiveDensity - 0.1);
-        this.adaptiveRadiusM = Math.max(3000, this.adaptiveRadiusM - 600);
+      } else if (fps < 24) {
+        this.adaptiveDensity = Math.max(0.2, this.adaptiveDensity - 0.18);
+        this.adaptiveRadiusM = Math.max(2500, this.adaptiveRadiusM - 900);
+      } else if (fps < 38) {
+        this.adaptiveDensity = Math.max(0.35, this.adaptiveDensity - 0.08);
+        this.adaptiveRadiusM = Math.max(3200, this.adaptiveRadiusM - 500);
       }
     } else {
       this.adaptiveDensity = 1.0;
@@ -741,20 +792,23 @@ export class AdaptiveBuildingsManager {
 
       if (dist > maxRadius + BLDG_CELL_M * 0.6) {
         if (cell.mesh) cell.mesh.visible = false;
+        if (cell.roofMesh) cell.roofMesh.visible = false;
         continue;
       }
 
       if (!cell.mesh) {
-        if (builtThisTick >= 2) continue;
+        if (builtThisTick >= 4) continue;
         this.buildCellMesh(cell);
         builtThisTick++;
       }
 
-      if (cell.mesh) {
-        const distFactor = Math.max(0.3, Math.min(1.0, 1.15 - dist / (maxRadius + 1000)));
+      if (cell.mesh && cell.roofMesh) {
+        const distFactor = Math.max(0.35, Math.min(1.0, 1.2 - dist / (maxRadius + 1000)));
         const count = Math.max(1, Math.floor(cell.indices.length * this.adaptiveDensity * distFactor));
         cell.mesh.count = count;
+        cell.roofMesh.count = count;
         cell.mesh.visible = true;
+        cell.roofMesh.visible = true;
         shownCount += count;
       }
     }

@@ -46,7 +46,7 @@ const ROUTE_WAYPOINTS = [
   { id: 'wp_vinohrady', name: 'Vinohradské tunely', lat: 50.0728, lon: 14.4316, isStation: false },
   { id: 'wp_vysehrad', name: 'Vyšehradský most', lat: 50.0666, lon: 14.4148, isStation: false },
   { id: 'praha_smichov', name: 'Praha-Smíchov', lat: 50.0613, lon: 14.4086, isStation: true, tier: 'major', platformLenM: 220, side: 'island', schedMin: 6 },
-  { id: 'wp_hlubocepy', name: 'Barrandovská skála', lat: 50.0365, lon: 14.4004, isStation: false },
+  { id: 'wp_barrandov', name: 'Barrandovská skála', lat: 50.0345, lon: 14.4075, isStation: false },
   { id: 'velka_chuchle', name: 'Praha-Velká Chuchle', lat: 50.00978, lon: 14.38892, isStation: true, tier: 'halt', platformLenM: 170, side: 'outer', schedMin: 11 },
   { id: 'radotin', name: 'Praha-Radotín', lat: 49.98563, lon: 14.36382, isStation: true, tier: 'station', platformLenM: 200, side: 'island', schedMin: 15 },
   { id: 'cernosice', name: 'Černošice', lat: 49.95951, lon: 14.32343, isStation: true, tier: 'halt', platformLenM: 170, side: 'outer', schedMin: 18 },
@@ -731,14 +731,15 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
     }
   }
 
-  // Tunnel safe-zone overburden: keep terrain strictly ABOVE tunnel roof (+14.5 m) along tunnel core
+  // Tunnel safe-zone overburden: keep terrain strictly ABOVE tunnel roof (+14.5 m) ONLY deep inside tunnel core
+  // (+95 m inset with 70 m radius => starts >= 25 m BEHIND the portal face, never blocking the portal!)
   for (let k = 0; k < pts.length; k++) {
     const p = pts[k];
     if (p.structure !== 'tunnel') continue;
-    const insideCore = tunnelSpans.some((ts) => p.s >= ts.s0 + 35 && p.s <= ts.s1 - 35);
+    const insideCore = tunnelSpans.some((ts) => p.s >= ts.s0 + 95 && p.s <= ts.s1 - 95);
     if (!insideCore) continue;
     const minRoofY = p.y + 14.5;
-    const rad = 110;
+    const rad = 70;
     const ixMin = Math.max(0, Math.floor((p.x - rad + HALF_SIZE_X) / stepX));
     const ixMax = Math.min(GRID_X - 1, Math.ceil((p.x + rad + HALF_SIZE_X) / stepX));
     const izMin = Math.max(0, Math.floor((p.z - rad + HALF_SIZE_Z) / stepZ));
@@ -750,6 +751,32 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
         if (Math.hypot(gx - p.x, gz - p.z) <= rad) {
           const idx = iz * GRID_X + ix;
           if (heights[idx] < minRoofY) heights[idx] = minRoofY;
+        }
+      }
+    }
+  }
+
+  // Clamp open tunnel approach cuttings strictly below rail top so NO terrain hill can ever curtain a portal!
+  for (const ts of tunnelSpans) {
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k];
+      const inApproach =
+        (p.s >= ts.s0 - 170 && p.s <= ts.s0 - 8) || (p.s >= ts.s1 + 8 && p.s <= ts.s1 + 170);
+      if (!inApproach || p.structure === 'tunnel') continue;
+      const maxCutY = p.y - 1.25;
+      const rad = 54;
+      const ixMin = Math.max(0, Math.floor((p.x - rad + HALF_SIZE_X) / stepX));
+      const ixMax = Math.min(GRID_X - 1, Math.ceil((p.x + rad + HALF_SIZE_X) / stepX));
+      const izMin = Math.max(0, Math.floor((p.z - rad + HALF_SIZE_Z) / stepZ));
+      const izMax = Math.min(GRID_Z - 1, Math.ceil((p.z + rad + HALF_SIZE_Z) / stepZ));
+      for (let iz = izMin; iz <= izMax; iz++) {
+        const gz = -HALF_SIZE_Z + iz * stepZ;
+        for (let ix = ixMin; ix <= ixMax; ix++) {
+          const gx = -HALF_SIZE_X + ix * stepX;
+          if (Math.hypot(gx - p.x, gz - p.z) <= rad) {
+            const idx = iz * GRID_X + ix;
+            if (heights[idx] > maxCutY) heights[idx] = maxCutY;
+          }
         }
       }
     }
@@ -886,10 +913,19 @@ async function main() {
           continue;
         }
 
-        if (cls === 'motorway' || cls === 'trunk' || cls === 'primary' || cls === 'secondary' || cls === 'tertiary') {
+        if (
+          cls === 'motorway' ||
+          cls === 'trunk' ||
+          cls === 'primary' ||
+          cls === 'secondary' ||
+          cls === 'tertiary' ||
+          cls === 'minor' ||
+          cls === 'service'
+        ) {
           // Never render underground road tunnels (e.g. Mrázovka / Zlíchovský tunel) on top of terrain!
           if (brunnel === 'tunnel') continue;
           const layerNum = Number(feat.properties.layer) || 0;
+          const isLocal = cls === 'minor' || cls === 'service';
           for (const line of geom) {
             if (!line || line.length < 2) continue;
             const pts = [];
@@ -897,12 +933,20 @@ async function main() {
               const [lat, lon] = tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, MVT_ZOOM);
               pts.push(latLonToXZ(lat, lon));
             }
-            const simp = simplifyDP(pts, cls === 'tertiary' ? 8 : 5);
+            const simp = simplifyDP(pts, isLocal ? 4 : cls === 'tertiary' ? 7 : 5);
             if (simp.length < 2) continue;
             const flat = [];
             for (const [px, pz] of simp) flat.push(Math.round(px), Math.round(pz));
             const c =
-              cls === 'motorway' ? 'm' : cls === 'trunk' ? 't' : cls === 'primary' ? 'p' : 's';
+              cls === 'motorway'
+                ? 'm'
+                : cls === 'trunk'
+                  ? 't'
+                  : cls === 'primary'
+                    ? 'p'
+                    : isLocal
+                      ? 'u'
+                      : 's';
             roads.push({ c, p: flat, b: brunnel === 'bridge' ? 1 : 0, l: layerNum });
           }
         }
@@ -962,7 +1006,7 @@ async function main() {
       }
     }
 
-    // 3D OSM buildings along the corridor
+    // 3D OSM buildings along the corridor (keeping even small Czech houses for the ±135 m trackside zone!)
     const bLayer = tile.layers.building;
     if (bLayer) {
       for (let i = 0; i < bLayer.length; i++) {
@@ -1015,13 +1059,13 @@ async function main() {
             if (v < minV) minV = v;
             if (v > maxV) maxV = v;
           }
-          const w = Math.min(180, Math.max(5, maxU - minU));
-          const d = Math.min(180, Math.max(5, maxV - minV));
+          const w = Math.min(180, Math.max(4, maxU - minU));
+          const d = Math.min(180, Math.max(4, maxV - minV));
           const footprint = w * d;
-          if (footprint < 65 && rh < 8) continue;
+          if (footprint < 24 && rh < 5) continue;
 
           const hashH = Math.abs(Math.round(cx * 0.17 + cz * 0.31)) % 7;
-          const h = rh >= 3.5 ? Math.min(120, rh) : footprint > 900 ? 10 + (hashH % 4) : 6.5 + hashH * 1.4;
+          const h = rh >= 3.5 ? Math.min(120, rh) : footprint > 900 ? 10 + (hashH % 4) : 6.2 + hashH * 1.4;
           rawBuildings.push({ cx, cz, w, d, h, yaw, footprint });
         }
       }
@@ -1043,6 +1087,19 @@ async function main() {
   assignRegionalSpeedLimits(repyPts, 70);
   console.log(`Extracted Line 122: ${(repyLenM / 1000).toFixed(2)} km (${repyPts.length} spline points)`);
 
+  // Sanity-check BOTH routes for zero sharp reversals (dot < 0.25)
+  for (const [label, pts] of [['Line 171', berounPts], ['Line 122', repyPts]]) {
+    let sharp = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const dx1 = pts[i].x - pts[i - 1].x, dz1 = pts[i].z - pts[i - 1].z;
+      const dx2 = pts[i + 1].x - pts[i].x, dz2 = pts[i + 1].z - pts[i].z;
+      const dot = (dx1 * dx2 + dz1 * dz2) / (Math.hypot(dx1, dz1) * Math.hypot(dx2, dz2) + 1e-6);
+      if (dot < 0.25) sharp++;
+    }
+    if (sharp > 0) console.warn(`WARNING: ${label} has ${sharp} sharp turns (dot < 0.25)!`);
+    else console.log(`Verified ${label}: 0 sharp reversals!`);
+  }
+
   // Identify tunnel portals across BOTH routes so buildings & roads never float near portal cuttings
   const allTrackPts = [...berounPts, ...repyPts];
   const tunnelPortalsXZ = [];
@@ -1062,10 +1119,38 @@ async function main() {
     return false;
   };
 
-  // 4. Filter 3D buildings: keep tracks, stations, AND tunnel portals of BOTH routes completely clear
-  const distToAnyTrackSq = (x, z) => {
+  // Spatial grid lookup for fast distance-to-track queries (cell = 100 m)
+  const trackGrid = new Map();
+  for (let i = 0; i < allTrackPts.length; i++) {
+    const p = allTrackPts[i];
+    const gx = Math.floor(p.x / 100);
+    const gz = Math.floor(p.z / 100);
+    const key = `${gx}_${gz}`;
+    let arr = trackGrid.get(key);
+    if (!arr) { arr = []; trackGrid.set(key, arr); }
+    arr.push(p);
+  }
+  const distToAnyTrackSqFast = (x, z, maxCheckRings = 2) => {
+    const gx = Math.floor(x / 100);
+    const gz = Math.floor(z / 100);
     let best = Infinity;
-    for (let i = 0; i < allTrackPts.length; i += 2) {
+    for (let dz = -maxCheckRings; dz <= maxCheckRings; dz++) {
+      for (let dx = -maxCheckRings; dx <= maxCheckRings; dx++) {
+        const arr = trackGrid.get(`${gx + dx}_${gz + dz}`);
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const d2 = (arr[i].x - x) ** 2 + (arr[i].z - z) ** 2;
+          if (d2 < best) best = d2;
+        }
+      }
+    }
+    return best;
+  };
+  const distToAnyTrackSq = (x, z) => {
+    const fast = distToAnyTrackSqFast(x, z, 2);
+    if (fast < 180 * 180) return fast;
+    let best = Infinity;
+    for (let i = 0; i < allTrackPts.length; i += 3) {
       const dx = allTrackPts[i].x - x;
       const dz = allTrackPts[i].z - z;
       const d2 = dx * dx + dz * dz;
@@ -1074,19 +1159,40 @@ async function main() {
     return best;
   };
 
+  // 4. High-detail 3D buildings: 100% priority for ALL OSM buildings within ±135 m of BOTH tracks!
+  //    Style codes packed into int16: 0=village/suburb terracotta, 1=Prague urban činžák, 2=industrial flat, 3=panelák/tall
+  const pragueCenterXZ = latLonToXZ(50.075, 14.42);
   const keptBuildings = [];
   for (const b of rawBuildings) {
-    if (nearTunnelPortal(b.cx, b.cz, 95)) continue;
+    if (nearTunnelPortal(b.cx, b.cz, 105)) continue;
     const d2 = distToAnyTrackSq(b.cx, b.cz);
-    if (d2 < 26 * 26) continue;
-    if (d2 > 2200 * 2200) continue;
+    const radiusFoot = Math.max(b.w, b.d) * 0.5;
+    // Keep tracks & station platforms clear while allowing real trackside urban walls (13 m clearance!)
+    const minClear = Math.max(13.5, 9.5 + radiusFoot * 0.72);
+    if (d2 < minClear * minClear) continue;
+    if (d2 > 2000 * 2000) continue;
     const distM = Math.sqrt(d2);
+    // Drop tiny sheds outside the ±135 m high-detail zone to save budget for close buildings
+    if (distM > 135 && b.footprint < 70 && b.h < 9) continue;
+
     const baseY = sampleGrid(heights, stepX, stepZ, b.cx, b.cz);
-    const score = b.footprint * 0.35 + b.h * b.h * 5 + Math.max(0, 1200 - distM) * 2.5;
-    keptBuildings.push({ ...b, baseY, score, isCenter: distM < 450 ? 1 : 0 });
+    const inTracksideBand = distM <= 135;
+    const score =
+      (inTracksideBand ? 60000 - distM * 80 : 0) +
+      b.footprint * 0.35 +
+      b.h * b.h * 5 +
+      Math.max(0, 1400 - distM) * 2.5;
+
+    const distPrague = Math.hypot(b.cx - pragueCenterXZ[0], b.cz - pragueCenterXZ[1]);
+    let styleCode = 0; // Czech suburb/village house with pitched terracotta roof
+    if (b.h >= 21) styleCode = 3; // panelák / tall tower (flat roof)
+    else if (b.footprint > 1100 && b.h < 14) styleCode = 2; // industrial / commercial hall (flat roof)
+    else if (distPrague < 7500 && b.h >= 10) styleCode = 1; // Prague urban tenement (činžák) with terracotta roof
+
+    keptBuildings.push({ ...b, baseY, score, styleCode });
   }
   keptBuildings.sort((a, b) => b.score - a.score);
-  const finalBuildings = keptBuildings.slice(0, 15000);
+  const finalBuildings = keptBuildings.slice(0, 24000);
 
   const bldgRawBuf = Buffer.alloc(finalBuildings.length * 20);
   for (let i = 0; i < finalBuildings.length; i++) {
@@ -1099,7 +1205,7 @@ async function main() {
     bldgRawBuf.writeInt16LE(Math.round(b.d * 10), o + 12);
     bldgRawBuf.writeInt16LE(Math.round(b.h * 10), o + 14);
     bldgRawBuf.writeInt16LE(Math.round(b.yaw * 1000), o + 16);
-    bldgRawBuf.writeInt16LE(b.isCenter, o + 18);
+    bldgRawBuf.writeInt16LE(b.styleCode, o + 18);
   }
 
   // 5. Fetch z=12 regional landcover (forests + urban across the 36x26 km map)
@@ -1211,7 +1317,7 @@ async function main() {
     }
     stations.sort((a, b) => a.s - b.s);
 
-    // Road overpasses & level crossings
+    // Road overpasses, railway underpass bridges, and genuine rural level crossings
     const crossings = [];
     const roadOverpasses = [];
     const nearStation = (s) => stations.some((st) => Math.abs(st.s - s) < 220);
@@ -1224,8 +1330,11 @@ async function main() {
 
     for (const rd of roads) {
       if (rd.c === 'r') continue;
+      // Local alleys/service paths don't spawn major highway overpasses or PZZ crossings on mainlines
+      if (rd.c === 'u' && !(rd.b || (rd.l || 0) > 0)) continue;
       const p = rd.p;
       const isElevatedRoad = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't';
+      const isMajorRoad = rd.c === 'm' || rd.c === 't' || rd.c === 'p';
       for (let j = 0; j < p.length - 2; j += 2) {
         const cx = p[j], cz = p[j + 1], dx = p[j + 2], dz = p[j + 3];
         for (let i = 0; i < trackPts.length - 1; i++) {
@@ -1234,11 +1343,37 @@ async function main() {
           if (!hit) continue;
           const s = trackPts[i].s + hit.t * (trackPts[i + 1].s - trackPts[i].s);
 
-          if (isElevatedRoad) {
+          // Central Prague viaduct zones (Nusle s=1750..2350 & post-Vltava Smíchov approach s=3840..4280):
+          // Railway crosses OVER city streets (Bělehradská, Nádražní/Strakonická) on a bridge — NEVER a level crossing!
+          const inPragueViaductZone = (s > 1740 && s < 2350) || (s > 3840 && s < 4280);
+          if (inPragueViaductZone && !isElevatedRoad) {
+            for (let k = Math.max(0, i - 1); k <= Math.min(trackPts.length - 1, i + 1); k++) {
+              if (trackPts[k].structure !== 'tunnel') trackPts[k].structure = 'bridge';
+            }
+            // Depress DEM slightly right under the newly marked underpass bridge so street clears deck
+            const maxUnderY = trackPts[i].y - 5.2;
+            const rad = 42;
+            const ixMin = Math.max(0, Math.floor((hit.ix - rad + HALF_SIZE_X) / stepX));
+            const ixMax = Math.min(GRID_X - 1, Math.ceil((hit.ix + rad + HALF_SIZE_X) / stepX));
+            const izMin = Math.max(0, Math.floor((hit.iz - rad + HALF_SIZE_Z) / stepZ));
+            const izMax = Math.min(GRID_Z - 1, Math.ceil((hit.iz + rad + HALF_SIZE_Z) / stepZ));
+            for (let iz = izMin; iz <= izMax; iz++) {
+              for (let ix = ixMin; ix <= ixMax; ix++) {
+                const idx = iz * GRID_X + ix;
+                if (heights[idx] > maxUnderY) heights[idx] = maxUnderY;
+              }
+            }
+            continue;
+          }
+
+          // Any elevated road, major highway/primary road, OR urban Prague crossing (s < 5600) is grade-separated!
+          const forceOverpass = isElevatedRoad || isMajorRoad || s < 5600;
+          if (forceOverpass) {
             if (
               s > 180 &&
               s < totalLenM - 180 &&
               trackPts[i].structure !== 'bridge' &&
+              !nearRailBridgeOrTunnel(s) &&
               !roadOverpasses.some((ov) => Math.abs(ov.s - s) < 110)
             ) {
               const widthM = rd.c === 'm' ? 18 : rd.c === 't' ? 14 : rd.c === 'p' ? 11 : 9;
@@ -1246,12 +1381,12 @@ async function main() {
                 s: Math.round(s),
                 roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000,
                 widthM,
-                roadClass: rd.c,
+                roadClass: rd.c === 'u' ? 's' : rd.c,
               });
               overpassPtsXZ.push([hit.ix, hit.iz]);
             }
           } else if (
-            s > 1800 &&
+            s > 5600 &&
             s < totalLenM - 500 &&
             !nearStation(s) &&
             !nearRailBridgeOrTunnel(s) &&
@@ -1351,11 +1486,46 @@ async function main() {
     trackCount: 1,
   });
 
-  // Filter out ground road ribbons crossing directly over an overpass on EITHER route
+  // Filter roads cleanly:
+  // - Keep urban minor streets ('u') ONLY within ±150 m of EITHER track (rich town detail around tracks!)
+  // - Keep parallel station yard & branch rail sidings ('r') ONLY when 7 m .. 145 m from mainlines (zero z-fighting!)
+  // - Drop elevated road ribbons crossing directly over a 3D overpass
   const cleanRoads = [];
   for (const rd of roads) {
-    const isElevated = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't';
-    if (rd.c !== 'r' && isElevated) {
+    if (rd.c === 'u') {
+      // Check if any vertex lies within 150 m of either railway line & not right on top of the rails
+      let nearTrack = false;
+      let onTrackOrPortal = false;
+      for (let k = 0; k < rd.p.length; k += 2) {
+        const rx = rd.p[k], rz = rd.p[k + 1];
+        if (nearTunnelPortal(rx, rz, 80)) { onTrackOrPortal = true; break; }
+        const d2 = distToAnyTrackSqFast(rx, rz, 2);
+        if (d2 < 10.5 * 10.5) { onTrackOrPortal = true; break; }
+        if (d2 < 150 * 150) nearTrack = true;
+      }
+      if (!nearTrack || onTrackOrPortal) continue;
+      cleanRoads.push({ c: 'u', p: rd.p });
+      continue;
+    }
+
+    if (rd.c === 'r') {
+      // Keep parallel yard sidings / depot tracks (7.5 m .. 145 m from active mainlines)
+      let nearYard = false;
+      let overlapsMain = false;
+      for (let k = 0; k < rd.p.length; k += 2) {
+        const rx = rd.p[k], rz = rd.p[k + 1];
+        if (nearTunnelPortal(rx, rz, 75)) { overlapsMain = true; break; }
+        const d2 = distToAnyTrackSqFast(rx, rz, 2);
+        if (d2 < 7.5 * 7.5) { overlapsMain = true; break; }
+        if (d2 < 145 * 145) nearYard = true;
+      }
+      if (!nearYard || overlapsMain) continue;
+      cleanRoads.push({ c: 'r', p: rd.p });
+      continue;
+    }
+
+    const isElevated = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't' || rd.c === 'p';
+    if (isElevated) {
       let crossesOverpass = false;
       for (let k = 0; k < rd.p.length; k += 2) {
         for (const [ox, oz] of overpassPtsXZ) {

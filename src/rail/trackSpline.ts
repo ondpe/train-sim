@@ -75,6 +75,13 @@ export class TrackSpline {
   private readonly structArr: TrackStructure[];
   private readonly speedArr: Uint16Array;
 
+  // Precomputed tunnel knots + padded AABB for O(1) fast-reject across 420k terrain triangles
+  private readonly tunnelKnots: { x: number; y: number; z: number }[] = [];
+  private tunnelMinX = Infinity;
+  private tunnelMaxX = -Infinity;
+  private tunnelMinZ = Infinity;
+  private tunnelMaxZ = -Infinity;
+
   constructor(route: RouteData) {
     this.route = route;
     this.trackCount = route.trackCount ?? 2;
@@ -158,7 +165,7 @@ export class TrackSpline {
     }
     this.smoothCurvArr.set(curC);
 
-    // 4. Identify tunnel spans & portals for terrain safe-zone carving
+    // 4. Identify tunnel spans, portals, and padded AABB for O(1) fast terrain carving
     let i = 0;
     while (i < n) {
       if (this.structArr[i] === 'tunnel') {
@@ -167,6 +174,15 @@ export class TrackSpline {
         while (e < n - 1 && this.structArr[e + 1] === 'tunnel') e++;
         const sEnd = this.sArr[e];
         this.tunnelSpans.push({ sStart, sEnd });
+
+        for (let k = i; k <= e; k++) {
+          const kx = this.xArr[k], ky = this.yArr[k], kz = this.zArr[k];
+          this.tunnelKnots.push({ x: kx, y: ky, z: kz });
+          if (kx - 90 < this.tunnelMinX) this.tunnelMinX = kx - 90;
+          if (kx + 90 > this.tunnelMaxX) this.tunnelMaxX = kx + 90;
+          if (kz - 90 < this.tunnelMinZ) this.tunnelMinZ = kz - 90;
+          if (kz + 90 > this.tunnelMaxZ) this.tunnelMaxZ = kz + 90;
+        }
 
         const pIn = this.sample(sStart, 0);
         const pOut = this.sample(sEnd, 0);
@@ -321,24 +337,54 @@ export class TrackSpline {
   }
 
   /**
-   * Check whether a terrain triangle centered at `(cx, cy, cz)` physically cuts through any tunnel bore.
+   * Check whether a single point `(cx, cy, cz)` cuts through a tunnel portal safe zone or interior bore.
    */
   cutsTunnelBore(cx: number, cy: number, cz: number): boolean {
-    if (this.tunnelSpans.length === 0) return false;
-    // Fast check near portals first
-    if (this.isNearTunnelPortal(cx, cz, 56)) return true;
-    // Check tunnel interior points (every 20 m knot)
-    const n = this.sArr.length;
-    for (let i = 0; i < n; i++) {
-      if (this.structArr[i] !== 'tunnel') continue;
-      const dx = cx - this.xArr[i];
-      const dz = cz - this.zArr[i];
-      if (dx * dx + dz * dz < 42 * 42) {
-        const railY = this.yArr[i];
-        // If terrain surface dips below tunnel ceiling clearance (+9.5 m), omit the intruding triangle
-        if (cy < railY + 9.5) return true;
-      }
+    if (this.tunnelKnots.length === 0) return false;
+    if (cx < this.tunnelMinX || cx > this.tunnelMaxX || cz < this.tunnelMinZ || cz > this.tunnelMaxZ) return false;
+    if (this.isNearTunnelPortal(cx, cz, 62)) return true;
+    for (let i = 0; i < this.tunnelKnots.length; i++) {
+      const tk = this.tunnelKnots[i];
+      const dx = cx - tk.x;
+      const dz = cz - tk.z;
+      if (dx * dx + dz * dz < 40 * 40 && cy < tk.y + 10.5) return true;
     }
+    return false;
+  }
+
+  /**
+   * Full-triangle check (vertices + centroid + edge midpoints) with O(1) AABB fast-reject
+   * so giant z=12 urban/forest polygons and 67 m DEM triangles NEVER cut a tunnel portal or bore.
+   */
+  triangleCutsTunnel(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+  ): boolean {
+    if (this.tunnelKnots.length === 0) return false;
+    const maxX = Math.max(x0, x1, x2);
+    const minX = Math.min(x0, x1, x2);
+    if (maxX < this.tunnelMinX || minX > this.tunnelMaxX) return false;
+    const maxZ = Math.max(z0, z1, z2);
+    const minZ = Math.min(z0, z1, z2);
+    if (maxZ < this.tunnelMinZ || minZ > this.tunnelMaxZ) return false;
+
+    const minY = Math.min(y0, y1, y2);
+    const cx = (x0 + x1 + x2) / 3;
+    const cz = (z0 + z1 + z2) / 3;
+    if (this.cutsTunnelBore(cx, minY, cz)) return true;
+    if (this.cutsTunnelBore(x0, y0, z0)) return true;
+    if (this.cutsTunnelBore(x1, y1, z1)) return true;
+    if (this.cutsTunnelBore(x2, y2, z2)) return true;
+    if (this.cutsTunnelBore((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5)) return true;
+    if (this.cutsTunnelBore((x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5)) return true;
+    if (this.cutsTunnelBore((x2 + x0) * 0.5, (y2 + y0) * 0.5, (z2 + z0) * 0.5)) return true;
     return false;
   }
 

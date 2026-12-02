@@ -447,17 +447,17 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     wingR.position.set(8.6, 2.2, outDir * 22);
     wingR.rotation.y = -outDir * 0.14;
 
-    // 3. Naturally sloped earth hillside flanks + solid hill crown seamlessly overlapping surrounding DEM terrain
-    const hillLeft = new THREE.Mesh(new THREE.BoxGeometry(72, 22, 118), hillSealMat);
-    hillLeft.position.set(-45, 2.5, inDir * 20);
+    // 3. Naturally sloped earth hillside flanks + solid hill crown strictly OUTSIDE curved tunnel bore
+    const hillLeft = new THREE.Mesh(new THREE.BoxGeometry(64, 22, 110), hillSealMat);
+    hillLeft.position.set(-51, 3.0, inDir * 16);
     hillLeft.rotation.z = -0.22;
-    const hillRight = new THREE.Mesh(new THREE.BoxGeometry(72, 22, 118), hillSealMat);
-    hillRight.position.set(45, 2.5, inDir * 20);
+    const hillRight = new THREE.Mesh(new THREE.BoxGeometry(64, 22, 110), hillSealMat);
+    hillRight.position.set(51, 3.0, inDir * 16);
     hillRight.rotation.z = 0.22;
-    const hillCrown = new THREE.Mesh(new THREE.BoxGeometry(150, 9.0, 92), hillSealMat);
+    const hillCrown = new THREE.Mesh(new THREE.BoxGeometry(156, 9.0, 96), hillSealMat);
     hillCrown.position.set(0, 14.5, inDir * 48);
-    const cuttingFloor = new THREE.Mesh(new THREE.BoxGeometry(140, 2.4, 88), embMat);
-    cuttingFloor.position.set(0, -1.9, outDir * 36);
+    const cuttingFloor = new THREE.Mesh(new THREE.BoxGeometry(144, 2.4, 92), embMat);
+    cuttingFloor.position.set(0, -1.9, outDir * 38);
 
     portal.add(
       leftPillar,

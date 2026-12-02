@@ -16,8 +16,8 @@ export interface RegionMetadata {
 export interface InfraData {
   water: number[][];
   waterways: number[][];
-  /** Road/rail polylines: m=motorway, t=trunk, p=primary, s=secondary, r=rail */
-  roads: { c: 'm' | 't' | 'p' | 's' | 'r'; p: number[] }[];
+  /** Road/rail polylines: m=motorway, t=trunk, p=primary, s=secondary, u=urban minor street, r=parallel yard rail */
+  roads: { c: 'm' | 't' | 'p' | 's' | 'u' | 'r'; p: number[] }[];
 }
 
 export interface CoverData {

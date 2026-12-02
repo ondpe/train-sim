@@ -373,9 +373,14 @@ async function bootstrap(): Promise<void> {
     }),
   };
 
-  // PHASES 2–4: Progressive non-blocking background streaming (Vltava/Berounka rivers, roads, forests, 3D OSM buildings)
+  // PHASES 2–4: Progressive non-blocking background streaming (3D buildings FIRST for instant city skyline, then rivers/roads/cover)
   void (async () => {
     try {
+      loadPill.textContent = 'Načítám 3D budovy koridoru…';
+      const bldgRes = await fetch('./data/praha-beroun/buildings.bin');
+      const bldgBuf = await bldgRes.arrayBuffer();
+      buildingsManager.loadBuffer(bldgBuf);
+
       loadPill.textContent = 'Načítám Vltavu, Berounku & silnice…';
       const infraRes = await fetch('./data/praha-beroun/infra.json');
       const infra = (await infraRes.json()) as InfraData;
@@ -387,11 +392,6 @@ async function bootstrap(): Promise<void> {
       const cover = (await coverRes.json()) as CoverData;
       railMap.setCoverData(cover);
       await appendCoverWorldAsync(worldGroup, terrain, cover, physics.lastSample.x, physics.lastSample.z, spline);
-
-      loadPill.textContent = 'Připravuji 3D budovy koridoru…';
-      const bldgRes = await fetch('./data/praha-beroun/buildings.bin');
-      const bldgBuf = await bldgRes.arrayBuffer();
-      buildingsManager.loadBuffer(bldgBuf);
     } catch (err) {
       console.warn('Background scenery streaming warning:', err);
     } finally {
