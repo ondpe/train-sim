@@ -82,23 +82,28 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
   const platPos: number[] = [];
   const yellowPos: number[] = [];
 
-  const halfSp = spline.halfTrackSpacingM; // 2.1 m
-  // Platform inner edge sits cleanly beside train car width (2.84/2 = 1.42 m -> 1.58 m clearance from track center)
-  const platInner = halfSp + 1.58; // 3.68 m from centerline
-  const platOuter = platInner + 3.8; // 7.48 m
+  const single = spline.trackCount === 1;
+  const halfSp = spline.halfTrackSpacingM; // 0 m on single-track, 2.1 m on double-track
+  // Platform inner edge sits cleanly beside train car width (2.86/2 = 1.43 m -> 1.58 m clearance from track center)
+  const platInner = halfSp + 1.58;
+  const platOuter = platInner + 3.8;
 
   const buildStationProps = (st: StationData) => {
     const halfLen = st.platformLenM * 0.5;
     const s0 = Math.max(15, st.s - halfLen);
     const s1 = Math.min(spline.lengthM - 15, st.s + halfLen);
+    const sides: (-1 | 1)[] = single && st.tier === 'halt' ? [1] : [-1, 1];
 
-    // Platforms on both outer sides so both Praha->Beroun and Beroun->Praha trains have clean level boarding
-    appendStationRibbon(spline, s0, s1, -platOuter, -platInner, -2.5, 0.56, platPos);
-    appendStationRibbon(spline, s0, s1, platInner, platOuter, -2.5, 0.56, platPos);
-
-    // Yellow safety tactile stripes along both platform edges
-    appendStationRibbon(spline, s0, s1, -platInner - 0.34, -platInner - 0.08, 0.56, 0.585, yellowPos);
-    appendStationRibbon(spline, s0, s1, platInner + 0.08, platInner + 0.34, 0.56, 0.585, yellowPos);
+    // Platforms on active side(s)
+    for (const side of sides) {
+      if (side === -1) {
+        appendStationRibbon(spline, s0, s1, -platOuter, -platInner, -2.5, 0.56, platPos);
+        appendStationRibbon(spline, s0, s1, -platInner - 0.34, -platInner - 0.08, 0.56, 0.585, yellowPos);
+      } else {
+        appendStationRibbon(spline, s0, s1, platInner, platOuter, -2.5, 0.56, platPos);
+        appendStationRibbon(spline, s0, s1, platInner + 0.08, platInner + 0.34, 0.56, 0.585, yellowPos);
+      }
+    }
 
     const mid = spline.sample(st.s, 0);
     const yaw = Math.atan2(mid.tx, mid.tz);
@@ -106,12 +111,12 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
     stGroup.position.set(mid.x, mid.y, mid.z);
     stGroup.rotation.y = yaw;
 
-    // 1. Platform lighting poles + blue Czech station signboards along both platforms
+    // 1. Platform lighting poles + blue Czech station signboards along active platform(s)
     const lampStep = 28;
     const numLamps = Math.max(3, Math.floor(st.platformLenM / lampStep));
     for (let i = 0; i < numLamps; i++) {
       const lz = -halfLen + 14 + (i / Math.max(1, numLamps - 1)) * (st.platformLenM - 28);
-      for (const side of [-1, 1]) {
+      for (const side of sides) {
         const lx = side * (platInner + 2.1);
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.2, 6), steelMat);
         pole.position.set(lx, 3.1, lz);
@@ -125,7 +130,7 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
 
     // Blue Czech station nameboards at both ends & middle
     for (const lz of [-halfLen * 0.55, 0, halfLen * 0.55]) {
-      for (const side of [-1, 1]) {
+      for (const side of sides) {
         const sx = side * (platOuter - 0.45);
         const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.72, 2.8), signWhiteMat);
         boardFrame.position.set(sx, 2.7, lz);
@@ -207,8 +212,8 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
         }
       }
     } else {
-      // Czech SŽ halt (zastávka): sleek modern glass/steel shelters + benches on both platforms
-      for (const side of [-1, 1]) {
+      // Czech SŽ halt (zastávka): sleek modern glass/steel shelters + benches on active platform(s)
+      for (const side of sides) {
         const cx = side * (platInner + 2.2);
         for (const sz of [-18, 18]) {
           const back = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.5, 9), glassCanopyMat);

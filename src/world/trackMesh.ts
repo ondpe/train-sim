@@ -85,45 +85,54 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
   const sleeperMat = new THREE.MeshLambertMaterial({ color: '#8e8d87', flatShading: true });
   const sleeperGeo = new THREE.BoxGeometry(2.55, 0.14, 0.24);
 
-  const halfSp = spline.halfTrackSpacingM;
+  const single = spline.trackCount === 1;
+  const halfSp = spline.halfTrackSpacingM; // 0 for single-track, 2.1 for double-track
+  const trackOffsets = single ? [0] : [-halfSp, halfSp];
 
+  const embTop = halfSp + 2.7;
+  const embFoot = halfSp + 7.4;
   const embankmentProfile: [number, number][] = [
-    [-9.5, -5.8],
-    [-4.8, -0.58],
-    [4.8, -0.58],
-    [9.5, -5.8],
+    [-embFoot, -5.8],
+    [-embTop, -0.58],
+    [embTop, -0.58],
+    [embFoot, -5.8],
   ];
 
+  const balTop = halfSp + 1.85;
+  const balFoot = halfSp + 2.8;
   const ballastProfile: [number, number][] = [
-    [-4.9, -0.62],
-    [-3.95, -0.15],
-    [3.95, -0.15],
-    [4.9, -0.62],
+    [-balFoot, -0.62],
+    [-balTop, -0.15],
+    [balTop, -0.15],
+    [balFoot, -0.62],
   ];
 
+  const brOuter = halfSp + 2.75;
+  const brInner = halfSp + 2.35;
   const majorBridgeDeckProfile: [number, number][] = [
-    [-4.85, -1.35],
-    [-4.85, 0.55],
-    [-4.45, 0.55],
-    [-4.45, -0.2],
-    [4.45, -0.2],
-    [4.45, 0.55],
-    [4.85, 0.55],
-    [4.85, -1.35],
-    [-4.85, -1.35],
+    [-brOuter, -1.35],
+    [-brOuter, 0.55],
+    [-brInner, 0.55],
+    [-brInner, -0.2],
+    [brInner, -0.2],
+    [brInner, 0.55],
+    [brOuter, 0.55],
+    [brOuter, -1.35],
+    [-brOuter, -1.35],
   ];
 
   // Clean low-profile concrete/plate-girder deck for short road/stream underpasses (< 70 m)
+  const sBrOuter = halfSp + 2.8;
   const shortBridgeDeckProfile: [number, number][] = [
-    [-4.9, -1.25],
-    [-4.9, 1.05],
-    [-4.45, 1.05],
-    [-4.45, -0.2],
-    [4.45, -0.2],
-    [4.45, 1.05],
-    [4.9, 1.05],
-    [4.9, -1.25],
-    [-4.9, -1.25],
+    [-sBrOuter, -1.25],
+    [-sBrOuter, 1.05],
+    [-brInner, 1.05],
+    [-brInner, -0.2],
+    [brInner, -0.2],
+    [brInner, 1.05],
+    [sBrOuter, 1.05],
+    [sBrOuter, -1.25],
+    [-sBrOuter, -1.25],
   ];
 
   const tunnelArchProfile: [number, number][] = [
@@ -145,12 +154,14 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     [latCenter + 0.055, -0.16],
   ];
 
-  const railOffsets = [
-    -halfSp - RAIL_HALF_GAUGE,
-    -halfSp + RAIL_HALF_GAUGE,
-    halfSp - RAIL_HALF_GAUGE,
-    halfSp + RAIL_HALF_GAUGE,
-  ];
+  const railOffsets = single
+    ? [-RAIL_HALF_GAUGE, RAIL_HALF_GAUGE]
+    : [
+        -halfSp - RAIL_HALF_GAUGE,
+        -halfSp + RAIL_HALF_GAUGE,
+        halfSp - RAIL_HALF_GAUGE,
+        halfSp + RAIL_HALF_GAUGE,
+      ];
 
   // Precompute contiguous bridge span lengths so we distinguish Major River Truss Bridges vs Short Viaducts
   const bridgeSpans: { s0: number; s1: number; len: number }[] = [];
@@ -205,24 +216,26 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
         const midS = (slice[0].s + slice[slice.length - 1].s) * 0.5;
         if (isMajorBridgeAt(midS)) {
           // Major river bridge (Vyšehradský most / Mokropecký most): riveted steel truss + concrete piers
+          const trIn = halfSp + 2.25;
+          const trOut = halfSp + 2.6;
           appendExtrudedProfile(slice, majorBridgeDeckProfile, bridgePos);
           appendExtrudedProfile(
             slice,
             [
-              [-4.7, 3.25],
-              [-4.7, 3.7],
-              [-4.35, 3.7],
-              [-4.35, 3.25],
+              [-trOut, 3.25],
+              [-trOut, 3.7],
+              [-trIn, 3.7],
+              [-trIn, 3.25],
             ],
             trussPos,
           );
           appendExtrudedProfile(
             slice,
             [
-              [4.35, 3.25],
-              [4.35, 3.7],
-              [4.7, 3.7],
-              [4.7, 3.25],
+              [trIn, 3.25],
+              [trIn, 3.7],
+              [trOut, 3.7],
+              [trOut, 3.25],
             ],
             trussPos,
           );
@@ -265,7 +278,7 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
     // Instanced concrete sleepers
     const sleeperStep = 0.8;
     const perTrack = Math.floor((sEnd - sStart) / sleeperStep);
-    const totalSleepers = perTrack * 2;
+    const totalSleepers = perTrack * trackOffsets.length;
     if (totalSleepers > 0) {
       const sMesh = new THREE.InstancedMesh(sleeperGeo, sleeperMat, totalSleepers);
       let k = 0;
@@ -274,7 +287,7 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
         const smp = spline.sample(s, 0);
         const yaw = Math.atan2(smp.tx, smp.tz);
         const pitch = -Math.asin(Math.max(-0.5, Math.min(0.5, smp.ty)));
-        for (const tOff of [-halfSp, halfSp]) {
+        for (const tOff of trackOffsets) {
           dummy.position.set(smp.x + smp.rx * tOff, smp.y - 0.19, smp.z + smp.rz * tOff);
           dummy.rotation.set(pitch, yaw, 0, 'YXZ');
           dummy.scale.set(1, 1, 1);
@@ -292,8 +305,8 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
   }
 
   // Solid concrete bridge abutments (opěry) at both ends of every railway bridge
-  const abutGeo = new THREE.BoxGeometry(10.8, 9.0, 4.2);
-  const abutMesh = new THREE.InstancedMesh(abutGeo, bridgeConcreteMat, bridgeSpans.length * 2);
+  const abutGeo = new THREE.BoxGeometry(halfSp * 2 + 6.6, 9.0, 4.2);
+  const abutMesh = new THREE.InstancedMesh(abutGeo, bridgeConcreteMat, Math.max(1, bridgeSpans.length * 2));
   let abK = 0;
   for (const br of bridgeSpans) {
     for (const sEnd of [br.s0, br.s1]) {
@@ -307,14 +320,15 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
   }
   abutMesh.count = abK;
   abutMesh.instanceMatrix.needsUpdate = true;
-  group.add(abutMesh);
+  if (abK > 0) group.add(abutMesh);
 
   // Instanced piers + truss verticals for major river bridges
   if (pierCoords.length > 0) {
-    const pierGeo = new THREE.BoxGeometry(8.8, 18, 2.2);
+    const pierGeo = new THREE.BoxGeometry(halfSp * 2 + 4.6, 18, 2.2);
     const pierMesh = new THREE.InstancedMesh(pierGeo, bridgeConcreteMat, pierCoords.length);
     const strutGeo = new THREE.BoxGeometry(0.32, 3.6, 0.32);
     const strutMesh = new THREE.InstancedMesh(strutGeo, bridgeSteelMat, pierCoords.length * 4);
+    const trussSide = halfSp + 2.4;
     let sk = 0;
     for (let i = 0; i < pierCoords.length; i++) {
       const p = pierCoords[i];
@@ -326,7 +340,7 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
 
       const rx = Math.cos(p.yaw);
       const rz = -Math.sin(p.yaw);
-      for (const side of [-4.5, 4.5]) {
+      for (const side of [-trussSide, trussSide]) {
         for (const dz of [-4, 4]) {
           dummy.position.set(p.x + rx * side + Math.sin(p.yaw) * dz, p.y + 1.85, p.z + rz * side + Math.cos(p.yaw) * dz);
           dummy.rotation.set(0, p.yaw, 0);
@@ -470,7 +484,7 @@ export function buildTrackWorld(spline: TrackSpline): TrackWorldHandle {
   for (const sEnd of [6, totalLen - 6]) {
     const smp = spline.sample(sEnd, 0);
     const yaw = Math.atan2(smp.tx, smp.tz);
-    for (const tOff of [-halfSp, halfSp]) {
+    for (const tOff of trackOffsets) {
       const stop = new THREE.Group();
       stop.position.set(smp.x + smp.rx * tOff, smp.y, smp.z + smp.rz * tOff);
       stop.rotation.y = yaw;

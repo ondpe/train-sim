@@ -126,15 +126,34 @@ export class TrainVisualModel {
       winBand.position.set(0, 2.58, mainCenterZ);
       cg.add(winBand);
 
-      // 5. Rounded beveled roof fairing + roof HVAC pods
+      const isFox = spec.noseStyle === 'fox';
+      const matFoxAccent = new THREE.MeshLambertMaterial({ color: '#f97316', flatShading: true });
+      const matExhaust = new THREE.MeshLambertMaterial({ color: '#333a44', flatShading: true });
+
+      // 5. Rounded beveled roof fairing + roof HVAC / diesel radiator pods
       const roof = new THREE.Mesh(new THREE.BoxGeometry(W - 0.34, 0.36, mainLen), matRoof);
       roof.position.set(0, H - 0.22, mainCenterZ);
       cg.add(roof);
 
-      for (const pz of [-mainLen * 0.26, mainLen * 0.26]) {
-        const hvac = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.34, 3.4), matRoof);
-        hvac.position.set(0, H + 0.08, mainCenterZ + pz);
-        cg.add(hvac);
+      if (isFox) {
+        // RegioFox 847: low-profile roof HVAC + Rolls-Royce MTU diesel cooler block & twin exhaust stacks
+        const cooler = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.38, 4.2), matRoof);
+        cooler.position.set(0, H + 0.1, mainCenterZ - mainLen * 0.16);
+        const grille = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.06, 3.6), matExhaust);
+        grille.position.set(0, H + 0.3, mainCenterZ - mainLen * 0.16);
+        const hvac = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.3, 2.8), matRoof);
+        hvac.position.set(0, H + 0.06, mainCenterZ + mainLen * 0.24);
+        const pipeL = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.42, 6), matExhaust);
+        pipeL.position.set(-0.52, H + 0.28, mainCenterZ + mainLen * 0.04);
+        const pipeR = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.42, 6), matExhaust);
+        pipeR.position.set(0.52, H + 0.28, mainCenterZ + mainLen * 0.04);
+        cg.add(cooler, grille, hvac, pipeL, pipeR);
+      } else {
+        for (const pz of [-mainLen * 0.26, mainLen * 0.26]) {
+          const hvac = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.34, 3.4), matRoof);
+          hvac.position.set(0, H + 0.08, mainCenterZ + pz);
+          cg.add(hvac);
+        }
       }
 
       // 6. Animated sliding plug doors on both sides of the car
@@ -154,7 +173,7 @@ export class TrainVisualModel {
         }
       }
 
-      // 7. Aerodynamic Škoda RegioPanter beveled cab nose (on head_front at -Z and head_rear at +Z)
+      // 7. Aerodynamic Cab Nose (Škoda RegioPanter vs PESA RegioFox 847 tapered shark-nose)
       if (isFront || isRear) {
         const dirSign = isFront ? -1 : 1; // -1 means nose points toward -Z
         const noseBaseZ = dirSign * (L * 0.5 - noseLen);
@@ -162,43 +181,99 @@ export class TrainVisualModel {
         noseGroup.position.set(0, 0, noseBaseZ);
         if (isRear) noseGroup.rotation.y = Math.PI; // Flip identically for rear cab!
 
-        // Lower blue bumper & coupler fairing
-        const noseLower = new THREE.Mesh(new THREE.BoxGeometry(W - 0.14, 1.05, noseLen * 0.92), matBlue);
-        noseLower.position.set(0, 1.08, -noseLen * 0.45);
-        const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.35, 0.9), matBogie);
-        coupler.position.set(0, 0.88, -noseLen - 0.2);
-
-        // Slanted cyan nose accent
-        const noseCyan = new THREE.Mesh(new THREE.BoxGeometry(W - 0.1, 0.28, noseLen * 0.86), matCyan);
-        noseCyan.position.set(0, 1.66, -noseLen * 0.42);
-
-        // Slanted aerodynamic cab hood & black windshield mask
-        const cabCore = new THREE.Mesh(new THREE.BoxGeometry(W - 0.16, 1.68, noseLen * 0.62), matLight);
-        cabCore.position.set(0, 2.6, -noseLen * 0.31);
-
-        const windshield = new THREE.Mesh(new THREE.BoxGeometry(W - 0.32, 1.35, 0.22), matWindow);
-        windshield.position.set(0, 2.7, -noseLen * 0.72);
-        windshield.rotation.x = -0.34;
-
-        const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(W - 0.42, 0.36, noseLen * 0.64), matRoof);
-        cabRoof.position.set(0, H - 0.22, -noseLen * 0.32);
-
-        // Orange LED destination display strip above windshield
-        const destBar = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.2, 0.08), matDisplay);
-        destBar.position.set(0, 3.36, -noseLen * 0.64);
-        destBar.rotation.x = -0.32;
-
-        // LED Headlights & top 3rd lamp (front car uses frontLightMat, rear uses rearLightMat)
         const lightMat = isFront ? this.frontLightMat : this.rearLightMat;
-        const lampGeo = new THREE.BoxGeometry(0.38, 0.18, 0.12);
-        const hlL = new THREE.Mesh(lampGeo, lightMat);
-        hlL.position.set(-0.92, 1.48, -noseLen * 0.91);
-        const hlR = new THREE.Mesh(lampGeo, lightMat);
-        hlR.position.set(0.92, 1.48, -noseLen * 0.91);
-        const hlTop = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.16, 0.1), lightMat);
-        hlTop.position.set(0, 3.6, -noseLen * 0.56);
 
-        noseGroup.add(noseLower, coupler, noseCyan, cabCore, windshield, cabRoof, destBar, hlL, hlR, hlTop);
+        if (isFox) {
+          // PESA Link II / ČD 847 RegioFox: aggressively raked tapered shark-nose with dark visor mask & fox-orange flash
+          const skirt = new THREE.Mesh(new THREE.BoxGeometry(W - 0.16, 0.42, noseLen * 0.96), matBogie);
+          skirt.position.set(0, 0.66, -noseLen * 0.48);
+          const noseLower = new THREE.Mesh(new THREE.BoxGeometry(W - 0.22, 0.88, noseLen * 0.94), matBlue);
+          noseLower.position.set(0, 1.24, -noseLen * 0.46);
+          const noseTip = new THREE.Mesh(new THREE.BoxGeometry(W - 0.62, 0.78, noseLen * 0.42), matBlue);
+          noseTip.position.set(0, 1.24, -noseLen * 0.94);
+          const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.32, 0.85), matBogie);
+          coupler.position.set(0, 0.86, -noseLen - 0.28);
+
+          // Signature sweeping cyan + subtle fox-orange side cheek flash
+          const noseCyan = new THREE.Mesh(new THREE.BoxGeometry(W - 0.14, 0.24, noseLen * 0.82), matCyan);
+          noseCyan.position.set(0, 1.72, -noseLen * 0.42);
+          const foxFlash = new THREE.Mesh(new THREE.BoxGeometry(W - 0.08, 0.11, noseLen * 0.68), matFoxAccent);
+          foxFlash.position.set(0, 1.88, -noseLen * 0.35);
+
+          // Tapered upper cab + sweeping black PESA visor mask & sharply raked windshield
+          const cabCore = new THREE.Mesh(new THREE.BoxGeometry(W - 0.24, 1.56, noseLen * 0.54), matLight);
+          cabCore.position.set(0, 2.58, -noseLen * 0.27);
+          const visorMask = new THREE.Mesh(new THREE.BoxGeometry(W - 0.34, 1.65, 0.26), matWindow);
+          visorMask.position.set(0, 2.48, -noseLen * 0.78);
+          visorMask.rotation.x = -0.46;
+          const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(W - 0.5, 0.34, noseLen * 0.56), matRoof);
+          cabRoof.position.set(0, H - 0.22, -noseLen * 0.28);
+
+          // Destination LED strip + angled chevron LED headlights
+          const destBar = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.19, 0.08), matDisplay);
+          destBar.position.set(0, 3.24, -noseLen * 0.62);
+          destBar.rotation.x = -0.44;
+
+          const lampGeo = new THREE.BoxGeometry(0.42, 0.14, 0.14);
+          const hlL = new THREE.Mesh(lampGeo, lightMat);
+          hlL.position.set(-0.84, 1.56, -noseLen * 1.02);
+          hlL.rotation.z = -0.22;
+          const hlR = new THREE.Mesh(lampGeo, lightMat);
+          hlR.position.set(0.84, 1.56, -noseLen * 1.02);
+          hlR.rotation.z = 0.22;
+          const hlTop = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.1), lightMat);
+          hlTop.position.set(0, 3.52, -noseLen * 0.52);
+
+          noseGroup.add(
+            skirt,
+            noseLower,
+            noseTip,
+            coupler,
+            noseCyan,
+            foxFlash,
+            cabCore,
+            visorMask,
+            cabRoof,
+            destBar,
+            hlL,
+            hlR,
+            hlTop,
+          );
+        } else {
+          // Škoda RegioPanter beveled cab nose
+          const noseLower = new THREE.Mesh(new THREE.BoxGeometry(W - 0.14, 1.05, noseLen * 0.92), matBlue);
+          noseLower.position.set(0, 1.08, -noseLen * 0.45);
+          const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.35, 0.9), matBogie);
+          coupler.position.set(0, 0.88, -noseLen - 0.2);
+
+          const noseCyan = new THREE.Mesh(new THREE.BoxGeometry(W - 0.1, 0.28, noseLen * 0.86), matCyan);
+          noseCyan.position.set(0, 1.66, -noseLen * 0.42);
+
+          const cabCore = new THREE.Mesh(new THREE.BoxGeometry(W - 0.16, 1.68, noseLen * 0.62), matLight);
+          cabCore.position.set(0, 2.6, -noseLen * 0.31);
+
+          const windshield = new THREE.Mesh(new THREE.BoxGeometry(W - 0.32, 1.35, 0.22), matWindow);
+          windshield.position.set(0, 2.7, -noseLen * 0.72);
+          windshield.rotation.x = -0.34;
+
+          const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(W - 0.42, 0.36, noseLen * 0.64), matRoof);
+          cabRoof.position.set(0, H - 0.22, -noseLen * 0.32);
+
+          const destBar = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.2, 0.08), matDisplay);
+          destBar.position.set(0, 3.36, -noseLen * 0.64);
+          destBar.rotation.x = -0.32;
+
+          const lampGeo = new THREE.BoxGeometry(0.38, 0.18, 0.12);
+          const hlL = new THREE.Mesh(lampGeo, lightMat);
+          hlL.position.set(-0.92, 1.48, -noseLen * 0.91);
+          const hlR = new THREE.Mesh(lampGeo, lightMat);
+          hlR.position.set(0.92, 1.48, -noseLen * 0.91);
+          const hlTop = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.16, 0.1), lightMat);
+          hlTop.position.set(0, 3.6, -noseLen * 0.56);
+
+          noseGroup.add(noseLower, coupler, noseCyan, cabCore, windshield, cabRoof, destBar, hlL, hlR, hlTop);
+        }
+
         cg.add(noseGroup);
       }
 
@@ -209,7 +284,7 @@ export class TrainVisualModel {
         cg.add(bellow);
       }
 
-      // 9. Animated single-arm pantograph on roof (reaches up to 5.5 m overhead contact wire!)
+      // 9. Animated single-arm pantograph on roof (only for electric units with hasPantograph)
       if (car.hasPantograph) {
         const pantoBaseZ = isFront ? L * 0.22 : -L * 0.22;
         const pGroup = new THREE.Group();

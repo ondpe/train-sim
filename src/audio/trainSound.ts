@@ -12,6 +12,12 @@ export class TrainAudio {
   private invOsc1: OscillatorNode | null = null;
   private invOsc2: OscillatorNode | null = null;
   private invGain: GainNode | null = null;
+  private dieselOsc1: OscillatorNode | null = null;
+  private dieselOsc2: OscillatorNode | null = null;
+  private dieselFilter: BiquadFilterNode | null = null;
+  private dieselGain: GainNode | null = null;
+  private turboOsc: OscillatorNode | null = null;
+  private turboGain: GainNode | null = null;
   private railFilter: BiquadFilterNode | null = null;
   private railGain: GainNode | null = null;
   private brakeGain: GainNode | null = null;
@@ -33,6 +39,8 @@ export class TrainAudio {
     }
     if (!this.enabled) {
       if (this.invGain) this.invGain.gain.value = 0;
+      if (this.dieselGain) this.dieselGain.gain.value = 0;
+      if (this.turboGain) this.turboGain.gain.value = 0;
       if (this.railGain) this.railGain.gain.value = 0;
       if (this.brakeGain) this.brakeGain.gain.value = 0;
       if (this.hornGain) this.hornGain.gain.value = 0;
@@ -79,6 +87,45 @@ export class TrainAudio {
     this.invOsc2 = invOsc2;
     this.invGain = invGain;
 
+    // 1b. PESA RegioFox 847 Rolls-Royce MTU 6-cylinder diesel + turbocharger spool
+    const dieselFilter = ctx.createBiquadFilter();
+    dieselFilter.type = 'lowpass';
+    dieselFilter.frequency.value = 180;
+    dieselFilter.Q.value = 1.8;
+
+    const dieselGain = ctx.createGain();
+    dieselGain.gain.value = 0;
+
+    const dieselOsc1 = ctx.createOscillator();
+    dieselOsc1.type = 'sawtooth';
+    dieselOsc1.frequency.value = 37.5; // 6-cyl 4-stroke firing at 750 RPM = 37.5 Hz
+
+    const dieselOsc2 = ctx.createOscillator();
+    dieselOsc2.type = 'triangle';
+    dieselOsc2.frequency.value = 75;
+
+    dieselOsc1.connect(dieselFilter);
+    dieselOsc2.connect(dieselFilter);
+    dieselFilter.connect(dieselGain);
+    dieselGain.connect(ctx.destination);
+    dieselOsc1.start();
+    dieselOsc2.start();
+    this.dieselOsc1 = dieselOsc1;
+    this.dieselOsc2 = dieselOsc2;
+    this.dieselFilter = dieselFilter;
+    this.dieselGain = dieselGain;
+
+    const turboOsc = ctx.createOscillator();
+    turboOsc.type = 'sine';
+    turboOsc.frequency.value = 950;
+    const turboGain = ctx.createGain();
+    turboGain.gain.value = 0;
+    turboOsc.connect(turboGain);
+    turboGain.connect(ctx.destination);
+    turboOsc.start();
+    this.turboOsc = turboOsc;
+    this.turboGain = turboGain;
+
     // 2. Wheel-on-rail rolling rumble
     const railSrc = ctx.createBufferSource();
     railSrc.buffer = noiseBuf;
@@ -113,7 +160,7 @@ export class TrainAudio {
     brakeSrc.start();
     this.brakeGain = brakeGain;
 
-    // 4. Czech two-tone electric train horn (houkačka)
+    // 4. Czech two-tone train horn (houkačka)
     const hornFilter = ctx.createBiquadFilter();
     hornFilter.type = 'lowpass';
     hornFilter.frequency.value = 1150;
@@ -125,7 +172,7 @@ export class TrainAudio {
     hornOsc1.frequency.value = 370; // F#4
     const hornOsc2 = ctx.createOscillator();
     hornOsc2.type = 'sawtooth';
-    hornOsc2.frequency.value = 466; // A#4 (classic Czech EMU major-third interval)
+    hornOsc2.frequency.value = 466; // A#4
 
     hornOsc1.connect(hornFilter);
     hornOsc2.connect(hornFilter);
@@ -154,7 +201,6 @@ export class TrainAudio {
     const now = ctx.currentTime;
     const vol = Math.min(0.11, 0.015 + (speedKmh / 140) * 0.09);
 
-    // Double bogie axle hit ("ta-dam")
     const axleGap = Math.max(0.045, Math.min(0.24, 2.5 / Math.max(3, speedKmh / 3.6)));
     for (const delay of [0, axleGap]) {
       const src = ctx.createBufferSource();
@@ -180,7 +226,7 @@ export class TrainAudio {
     for (let i = 0; i < 3; i++) {
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.value = 1046; // C6 Czech RegioPanter door closing beep
+      osc.frequency.value = 1046;
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.045, now + i * 0.24);
       g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.24 + 0.14);
@@ -192,6 +238,8 @@ export class TrainAudio {
   }
 
   update(params: {
+    propulsion: 'electric' | 'diesel';
+    engineRpm: number;
     speedKmh: number;
     effortFrac: number;
     linePowered: boolean;
@@ -208,6 +256,12 @@ export class TrainAudio {
       !this.invOsc1 ||
       !this.invOsc2 ||
       !this.invGain ||
+      !this.dieselOsc1 ||
+      !this.dieselOsc2 ||
+      !this.dieselFilter ||
+      !this.dieselGain ||
+      !this.turboOsc ||
+      !this.turboGain ||
       !this.railFilter ||
       !this.railGain ||
       !this.brakeGain ||
@@ -220,23 +274,43 @@ export class TrainAudio {
 
     const t = this.ctx.currentTime;
     const spd = Math.abs(params.speedKmh);
-
-    // 1. IGBT Inverter whine (audible under traction or EDB braking when powered)
     const effMag = Math.abs(params.effortFrac);
-    const invActive = params.linePowered && effMag > 0.04 && spd > 0.4;
-    // Stepped inverter modulation curve characteristic of Škoda 7Ev RegioPanter
-    const baseFreq =
-      spd < 18
-        ? 145 + spd * 11
-        : spd < 42
-          ? 240 + (spd - 18) * 14
-          : 440 + Math.min(480, (spd - 42) * 5.2);
-    this.invOsc1.frequency.setTargetAtTime(baseFreq, t, 0.05);
-    this.invOsc2.frequency.setTargetAtTime(baseFreq * 1.5, t, 0.05);
-    const invVol = invActive ? (0.012 + effMag * 0.032) * Math.min(1, spd / 4) : 0;
-    this.invGain.gain.setTargetAtTime(invVol, t, 0.07);
 
-    // 2. Rolling rail rumble (louder & deeper in Vinohradské tunely!)
+    if (params.propulsion === 'diesel') {
+      // Mute electric IGBT inverter; synthesize smooth MTU 6-cylinder diesel + turbo spool
+      this.invGain.gain.setTargetAtTime(0, t, 0.06);
+      const rpm = Math.max(700, Math.min(2200, params.engineRpm));
+      const fireHz = (rpm / 60) * 3; // 6-cyl 4-stroke: 3 firings per rev (37.5 .. 105 Hz)
+      const loadFrac = Math.max(0, params.effortFrac);
+      const tunnelBoost = params.inTunnel ? 1.45 : 1.0;
+
+      this.dieselOsc1.frequency.setTargetAtTime(fireHz, t, 0.08);
+      this.dieselOsc2.frequency.setTargetAtTime(fireHz * 2.0, t, 0.08);
+      this.dieselFilter.frequency.setTargetAtTime(160 + (rpm - 700) * 0.28 + loadFrac * 140, t, 0.08);
+      this.dieselGain.gain.setTargetAtTime((0.022 + loadFrac * 0.048) * tunnelBoost, t, 0.08);
+
+      const turboFrac = Math.max(0, (rpm - 1100) / 1000) * (0.3 + loadFrac * 0.7);
+      this.turboOsc.frequency.setTargetAtTime(880 + turboFrac * 1250, t, 0.1);
+      this.turboGain.gain.setTargetAtTime(turboFrac * 0.012, t, 0.1);
+    } else {
+      // Electric Škoda RegioPanter IGBT traction inverter
+      this.dieselGain.gain.setTargetAtTime(0, t, 0.06);
+      this.turboGain.gain.setTargetAtTime(0, t, 0.06);
+
+      const invActive = params.linePowered && effMag > 0.04 && spd > 0.4;
+      const baseFreq =
+        spd < 18
+          ? 145 + spd * 11
+          : spd < 42
+            ? 240 + (spd - 18) * 14
+            : 440 + Math.min(480, (spd - 42) * 5.2);
+      this.invOsc1.frequency.setTargetAtTime(baseFreq, t, 0.05);
+      this.invOsc2.frequency.setTargetAtTime(baseFreq * 1.5, t, 0.05);
+      const invVol = invActive ? (0.012 + effMag * 0.032) * Math.min(1, spd / 4) : 0;
+      this.invGain.gain.setTargetAtTime(invVol, t, 0.07);
+    }
+
+    // 2. Rolling rail rumble (louder & deeper in tunnels)
     const tunnelMult = params.inTunnel ? 1.65 : 1.0;
     const railVol = Math.min(0.11, (spd / 130) * 0.075 * tunnelMult);
     this.railFilter.frequency.setTargetAtTime(params.inTunnel ? 185 + spd * 1.4 : 230 + spd * 2.4, t, 0.08);

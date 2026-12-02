@@ -357,13 +357,22 @@ export class TrainInstrumentPanel {
         ? `${(tt.nextSignal.distM / 1000).toFixed(1)} km`
         : `${Math.round(tt.nextSignal.distM)} m`
       : '---';
-    this.sigVoltText.textContent = `${telemetry.lineVoltageKv.toFixed(1)} kV`;
-    this.sigVoltText.setAttribute('fill', telemetry.lineVoltageKv > 0.5 ? '#38bdf8' : '#f87171');
+    if (telemetry.propulsion === 'diesel') {
+      this.sigVoltText.textContent = `${Math.round(telemetry.engineRpm)} RPM`;
+      this.sigVoltText.setAttribute('fill', '#fbbf24');
+    } else {
+      this.sigVoltText.textContent = telemetry.lineVoltageKv > 0.5 ? `${telemetry.lineVoltageKv.toFixed(1)} kV` : '0.0 kV';
+      this.sigVoltText.setAttribute('fill', telemetry.lineVoltageKv > 0.5 ? '#38bdf8' : '#f87171');
+    }
     const gSign = telemetry.gradePermille > 0.2 ? '+' : '';
     this.sigGradeText.textContent = `${gSign}${telemetry.gradePermille.toFixed(1)} ‰`;
 
     // 5. Interactive status strip badges
+    const rpmBucket = Math.round(telemetry.engineRpm / 50);
     const statusSig = [
+      telemetry.propulsion,
+      telemetry.linePowered ? 1 : 0,
+      rpmBucket,
       inputs.notch,
       inputs.holdSpeedKmh,
       inputs.reverser,
@@ -392,12 +401,21 @@ export class TrainInstrumentPanel {
               ? `ST. 0 (DRŽÍ ${inputs.holdSpeedKmh})`
               : 'ST. 0';
       const notchCls = inputs.notch > 0 ? 'ok' : inputs.notch < 0 ? 'warn' : 'info';
+      const powerBadge =
+        telemetry.propulsion === 'diesel'
+          ? `<span class="badge ok">MTU ${Math.round(telemetry.engineRpm / 50) * 50} RPM</span>`
+          : `<button class="badge clickable ${inputs.pantographUp ? 'ok' : 'danger'}" data-act="panto">SBĚRAČ ${inputs.pantographUp ? 'NAHOŘE' : 'DOLE'} [U]</button>`;
+      const noCatenaryBadge =
+        telemetry.propulsion === 'electric' && inputs.pantographUp && !telemetry.linePowered
+          ? `<span class="badge danger blink">BEZ TROLEJE</span>`
+          : '';
       this.statusEl.innerHTML = `
         <span class="badge info">km ${telemetry.km.toFixed(1)}</span>
         <span class="badge ${notchCls}">${notchTxt}</span>
         <span class="badge ${inputs.reverser === 0 ? 'warn' : 'ok'}">SMĚR ${revTxt}</span>
         <button class="badge clickable ${inputs.doorsOpen ? 'warn' : 'ok'}" data-act="doors">DVEŘE ${inputs.doorsOpen ? 'OTEVŘ.' : 'ZAVŘ.'} [O]</button>
-        <button class="badge clickable ${inputs.pantographUp ? 'ok' : 'danger'}" data-act="panto">SBĚRAČ ${inputs.pantographUp ? 'NAHOŘE' : 'DOLE'} [U]</button>
+        ${powerBadge}
+        ${noCatenaryBadge}
         <button class="badge clickable ${inputs.arrEnabled ? 'info' : 'muted'}" data-act="arr">ARR ${inputs.arrEnabled ? `${inputs.arrTargetKmh}` : 'VYP'} [K]</button>
         <button class="badge clickable ${inputs.headlights > 0 ? 'ok' : 'muted'}" data-act="lights">SVĚTLA ${hlTxt} [L]</button>
         ${inputs.emergencyBrake || telemetry.spadTripped ? `<button class="badge clickable danger blink" data-act="ebrake">${telemetry.spadTripped ? 'SPAD — STŮJ!' : 'RYCHLOBRZDA'} [Space]</button>` : ''}

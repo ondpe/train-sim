@@ -1,0 +1,52 @@
+{
+  "id": "regiofox_847",
+  "name": "PESA RegioFox 847 (2-vozový motorový)",
+  "shortName": "ČD 847",
+  "manufacturer": "PESA Bydgoszcz",
+  "description": "Dvouvozová motorová nízkopodlažní jednotka PESA Link II / ČD 847 (Rolls-Royce MTU 750 kW, 120 km/h, 44,4 m) v nátěru ČD Najbrt.",
+  "propulsion": "diesel",
+  "noseStyle": "fox",
+  "totalLengthM": 44.4,
+  "massKg": 84000,
+  "drivenMassFraction": 0.54,
+  "rotationalFactor": 0.09,
+  "maxSpeedKmh": 120,
+  "maxPowerW": 750000,
+  "maxTractiveForceN": 102000,
+  "maxEdbForceN": 82000,
+  "maxPneumaticBrakeN": 118000,
+  "emergencyBrakeN": 152000,
+  "davisA": 1480,
+  "davisB": 42,
+  "davisC": 4.2,
+  "lineVoltageKv": 0.0,
+  "cabEyeHeightM": 2.75,
+  "cars": [
+    {
+      "role": "head_front",
+      "lengthM": 21.8,
+      "widthM": 2.86,
+      "heightM": 3.88,
+      "bogieOffsetM": 7.6,
+      "hasPantograph": false,
+      "doorPositionsM": [-3.4, 3.6]
+    },
+    {
+      "role": "head_rear",
+      "lengthM": 21.8,
+      "widthM": 2.86,
+      "heightM": 3.88,
+      "bogieOffsetM": 7.6,
+      "hasPantograph": false,
+      "doorPositionsM": [-3.6, 3.4]
+    }
+  ],
+  "livery": {
+    "bodyLight": "#e9eef3",
+    "bodyBlue": "#004e9e",
+    "accentCyan": "#00a2e8",
+    "roofGrey": "#545d68",
+    "windowDark": "#161e27",
+    "bogieDark": "#292e35"
+  }
+}

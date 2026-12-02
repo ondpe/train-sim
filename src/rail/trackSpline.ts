@@ -55,6 +55,7 @@ function decodeStructure(st: 'g' | 'e' | 'b' | 't'): TrackStructure {
 export class TrackSpline {
   readonly route: RouteData;
   readonly lengthM: number;
+  readonly trackCount: 1 | 2;
   readonly halfTrackSpacingM: number;
   readonly tunnelSpans: TunnelSpanInfo[] = [];
   readonly tunnelPortals: TunnelPortalInfo[] = [];
@@ -76,7 +77,8 @@ export class TrackSpline {
 
   constructor(route: RouteData) {
     this.route = route;
-    this.halfTrackSpacingM = (route.trackSpacingM || 4.2) * 0.5;
+    this.trackCount = route.trackCount ?? 2;
+    this.halfTrackSpacingM = this.trackCount === 1 ? 0 : (route.trackSpacingM || 4.2) * 0.5;
     const pts = route.points;
     const n = pts.length;
 
@@ -179,9 +181,17 @@ export class TrackSpline {
     }
   }
 
-  /** Lateral offset for right-hand running Czech double track (0 = Praha->Beroun, 1 = Beroun->Praha) */
+  /** Lateral offset for right-hand running Czech double track (0 on single-track routes) */
   getTrackLateralOffset(trackIndex: 0 | 1): number {
+    if (this.trackCount === 1) return 0;
     return trackIndex === 0 ? this.halfTrackSpacingM : -this.halfTrackSpacingM;
+  }
+
+  /** Whether overhead catenary power is available at arc-length `s` (m) */
+  isElectrifiedAt(s: number): boolean {
+    if (this.route.electrified === 'none') return false;
+    if (this.route.electrifiedUntilS !== undefined && s > this.route.electrifiedUntilS) return false;
+    return true;
   }
 
   /**

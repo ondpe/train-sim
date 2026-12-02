@@ -4,6 +4,8 @@
   "shortName": "ČD 650",
   "manufacturer": "Škoda Transportation",
   "description": "Dvouvozová elektrická nízkopodlažní jednotka 7Ev (1 360 kW, 160 km/h, 52,9 m) v nátěru ČD Najbrt.",
+  "propulsion": "electric",
+  "noseStyle": "panter",
   "totalLengthM": 52.9,
   "massKg": 106000,
   "drivenMassFraction": 0.62,

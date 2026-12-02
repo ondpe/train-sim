@@ -14,6 +14,8 @@ export interface TrainSpec {
   shortName: string;
   manufacturer: string;
   description: string;
+  propulsion: 'electric' | 'diesel';
+  noseStyle?: 'panter' | 'fox';
   totalLengthM: number;
   massKg: number;
   /** Driven axle weight fraction (for adhesion limit) */

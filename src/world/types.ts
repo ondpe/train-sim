@@ -79,6 +79,10 @@ export interface RouteData {
   id: string;
   name: string;
   electrified: '3kV_DC' | '25kV_AC' | 'none';
+  /** If set, overhead catenary ends at this arc-length s (m) */
+  electrifiedUntilS?: number;
+  /** Number of main tracks (1 = single-track, 2 = double-track, default 2) */
+  trackCount?: 1 | 2;
   trackGaugeM: number;
   trackSpacingM: number;
   lengthM: number;

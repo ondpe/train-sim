@@ -60,6 +60,22 @@ const ROUTE_WAYPOINTS = [
   { id: 'beroun', name: 'Beroun', lat: 49.9565, lon: 14.0752, isStation: true, tier: 'major', platformLenM: 240, side: 'island', schedMin: 43 },
 ];
 
+// Real stations & guide waypoints along Czech Railway Line 122 (Pražský Semmering / S65: Praha hl.n. -> Smíchov -> Praha-Řepy)
+const REPY_WAYPOINTS = [
+  { id: 'praha_hln', name: 'Praha hl.n.', lat: 50.0831, lon: 14.4353, isStation: true, tier: 'major', platformLenM: 260, side: 'island', schedMin: 0 },
+  { id: 'wp_vinohrady', name: 'Vinohradské tunely', lat: 50.0728, lon: 14.4316, isStation: false },
+  { id: 'wp_vysehrad', name: 'Vyšehradský most', lat: 50.0666, lon: 14.4148, isStation: false },
+  { id: 'praha_smichov', name: 'Praha-Smíchov', lat: 50.06098, lon: 14.40800, isStation: true, tier: 'major', platformLenM: 210, side: 'island', schedMin: 6 },
+  { id: 'wp_hlubocepy', name: 'Hlubočepy (stoupání)', lat: 50.0382, lon: 14.3985, isStation: false },
+  { id: 'wp_viadukt', name: 'Hlubočepské viadukty', lat: 50.0437, lon: 14.3946, isStation: false },
+  { id: 'praha_zvahov', name: 'Praha-Žvahov', lat: 50.04558, lon: 14.40220, isStation: true, tier: 'halt', platformLenM: 120, side: 'outer', schedMin: 14 },
+  { id: 'wp_divci_hrady', name: 'Dívčí hrady', lat: 50.0556, lon: 14.3988, isStation: false },
+  { id: 'praha_jinonice', name: 'Praha-Jinonice', lat: 50.05569, lon: 14.37174, isStation: true, tier: 'station', platformLenM: 140, side: 'outer', schedMin: 19 },
+  { id: 'praha_cibulka', name: 'Praha-Cibulka', lat: 50.06458, lon: 14.36217, isStation: true, tier: 'halt', platformLenM: 115, side: 'outer', schedMin: 22 },
+  { id: 'praha_stodulky', name: 'Praha-Stodůlky', lat: 50.06217, lon: 14.34603, isStation: true, tier: 'halt', platformLenM: 120, side: 'outer', schedMin: 25 },
+  { id: 'praha_repy', name: 'Praha-Řepy (Zličín)', lat: 50.06420, lon: 14.29778, isStation: true, tier: 'station', platformLenM: 165, side: 'outer', schedMin: 30 },
+];
+
 function latLonToXZ(lat, lon) {
   const x = (lon - ORIGIN_LON) * METERS_PER_DEG_LON;
   const north = (lat - ORIGIN_LAT) * METERS_PER_DEG_LAT;
@@ -284,9 +300,10 @@ function corridorTiles(waypointsXZ, corridorRadiusM, z) {
 }
 
 /**
- * 2. Extract real OSM Line 171 railway centerline from OpenFreeMap z=14 via spatial graph + Dijkstra
+ * 2. Extract real OSM railway centerline from OpenFreeMap z=14 via spatial graph + Dijkstra
  */
-function extractMainlineFromRailSegments(segments, waypointsXZ) {
+function extractMainlineFromRailSegments(segments, waypoints) {
+  const waypointsXZ = waypoints.map((w) => latLonToXZ(w.lat, w.lon));
   // Snap graph vertices into 10 m spatial cells so tile-split segments stitch cleanly
   const CELL = 10;
   const nodes = []; // { x, z, adj: [{ to, dist, brunnel }] }
@@ -480,7 +497,7 @@ function extractMainlineFromRailSegments(segments, waypointsXZ) {
 
   const wpNodeIds = waypointsXZ.map(([x, z], idx) => {
     const res = nearestNode(x, z);
-    console.log(`  Waypoint ${ROUTE_WAYPOINTS[idx].name}: snapped at ${res.dist.toFixed(1)} m`);
+    console.log(`  Waypoint ${waypoints[idx].name}: snapped at ${res.dist.toFixed(1)} m`);
     return res.id;
   });
 
@@ -488,7 +505,7 @@ function extractMainlineFromRailSegments(segments, waypointsXZ) {
   for (let i = 0; i < wpNodeIds.length - 1; i++) {
     const segPath = shortestPath(wpNodeIds[i], wpNodeIds[i + 1]);
     if (!segPath) {
-      console.warn(`  Fallback straight segment between ${ROUTE_WAYPOINTS[i].name} and ${ROUTE_WAYPOINTS[i + 1].name}`);
+      console.warn(`  Fallback straight segment between ${waypoints[i].name} and ${waypoints[i + 1].name}`);
       const [ax, az] = waypointsXZ[i];
       const [bx, bz] = waypointsXZ[i + 1];
       if (combined.length === 0) combined.push({ x: ax, z: az, brunnel: 'ground' });
@@ -577,7 +594,7 @@ function cleanAndResampleCenterline(rawPts, targetStepM = 20) {
  * - Smooths vertical profile heavily so max gradient stays realistic (~12-14 permille) with gentle vertical curves.
  * - Then grades the terrain DEM around non-tunnel/non-bridge track segments so embankments sit flush on the valley floor!
  */
-function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleTerrarium) {
+function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleTerrarium, maxGrade = 0.013) {
   // Recompute exact arc-length s
   let totalS = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -615,7 +632,7 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
     }
   }
 
-  // 2. Smooth vertical profile (Gaussian passes) & enforce realistic railway max grade (13 permille)
+  // 2. Smooth vertical profile (Gaussian passes) & enforce realistic railway max grade
   let smoothY = [...y];
   for (let iter = 0; iter < 35; iter++) {
     const next = [...smoothY];
@@ -628,14 +645,14 @@ function buildVerticalProfileAndGradeTerrain(pts, heights, stepX, stepZ, sampleT
   for (let pass = 0; pass < 8; pass++) {
     for (let k = 1; k < smoothY.length; k++) {
       const ds = Math.max(1, pts[k].s - pts[k - 1].s);
-      const maxDy = ds * 0.013;
+      const maxDy = ds * maxGrade;
       const dy = smoothY[k] - smoothY[k - 1];
       if (dy > maxDy) smoothY[k] = smoothY[k - 1] + maxDy;
       else if (dy < -maxDy) smoothY[k] = smoothY[k - 1] - maxDy;
     }
     for (let k = smoothY.length - 2; k >= 0; k--) {
       const ds = Math.max(1, pts[k + 1].s - pts[k].s);
-      const maxDy = ds * 0.013;
+      const maxDy = ds * maxGrade;
       const dy = smoothY[k] - smoothY[k + 1];
       if (dy > maxDy) smoothY[k] = smoothY[k + 1] + maxDy;
       else if (dy < -maxDy) smoothY[k] = smoothY[k + 1] - maxDy;
@@ -790,10 +807,17 @@ function assignSpeedLimits(pts) {
     for (let k = i; k < Math.min(pts.length, i + blockLen); k++) {
       if (speeds[k] < minSpd) minSpd = speeds[k];
     }
-    const rounded = Math.max(60, Math.round(minSpd / 10) * 10);
+    const rounded = Math.max(50, Math.round(minSpd / 10) * 10);
     for (let k = i; k < Math.min(pts.length, i + blockLen); k++) {
       pts[k].maxSpeedKmh = rounded;
     }
+  }
+}
+
+function assignRegionalSpeedLimits(pts, capKmh = 70) {
+  assignSpeedLimits(pts);
+  for (const p of pts) {
+    p.maxSpeedKmh = Math.min(capKmh, Math.max(50, p.maxSpeedKmh));
   }
 }
 
@@ -804,14 +828,19 @@ async function main() {
   const tj = JSON.parse(tjBuf.toString('utf8'));
   const mvtTemplate = tj.tiles[0];
 
-  const waypointsXZ = ROUTE_WAYPOINTS.map((w) => latLonToXZ(w.lat, w.lon));
+  const berounXZ = ROUTE_WAYPOINTS.map((w) => latLonToXZ(w.lat, w.lon));
+  const repyXZ = REPY_WAYPOINTS.map((w) => latLonToXZ(w.lat, w.lon));
 
   // 1. High-res DEM
   const { heights, stepX, stepZ, sampleTerrarium } = await buildElevation();
 
-  // 2. Fetch OpenFreeMap z=14 corridor tiles (water, roads, rails, buildings)
-  const railTileCoords = corridorTiles(waypointsXZ, 2600, MVT_ZOOM);
-  console.log(`Downloading ${railTileCoords.length} OpenFreeMap z=${MVT_ZOOM} corridor tiles (rails, rivers, roads, 3D buildings)...`);
+  // 2. Fetch OpenFreeMap z=14 corridor tiles covering BOTH Line 171 (Beroun) & Line 122 (Pražský Semmering / Řepy)
+  const tileUnion = new Map();
+  for (const [tx, ty] of [...corridorTiles(berounXZ, 2600, MVT_ZOOM), ...corridorTiles(repyXZ, 2200, MVT_ZOOM)]) {
+    tileUnion.set(`${tx}_${ty}`, [tx, ty]);
+  }
+  const railTileCoords = [...tileUnion.values()];
+  console.log(`Downloading ${railTileCoords.length} OpenFreeMap z=${MVT_ZOOM} corridor tiles (Line 171 + Line 122 Semmering)...`);
 
   const railSegments = [];
   const water = [];
@@ -999,24 +1028,33 @@ async function main() {
     }
   });
 
-  // 3. Extract continuous Line 171 centerline & vertical profile
-  const rawCenterline = extractMainlineFromRailSegments(railSegments, waypointsXZ);
-  const trackPts = cleanAndResampleCenterline(rawCenterline, 20);
-  const totalLenM = buildVerticalProfileAndGradeTerrain(trackPts, heights, stepX, stepZ, sampleTerrarium);
-  assignSpeedLimits(trackPts);
-  console.log(`Extracted Line 171 centerline: ${(totalLenM / 1000).toFixed(2)} km (${trackPts.length} spline points)`);
+  // 3. Extract BOTH continuous routes: Line 171 (Praha hl.n. - Beroun) & Line 122 (Praha hl.n. - Smíchov - Praha-Řepy)
+  console.log('Extracting Line 171 (Praha hl.n. - Beroun)...');
+  const rawBeroun = extractMainlineFromRailSegments(railSegments, ROUTE_WAYPOINTS);
+  const berounPts = cleanAndResampleCenterline(rawBeroun, 20);
+  const berounLenM = buildVerticalProfileAndGradeTerrain(berounPts, heights, stepX, stepZ, sampleTerrarium, 0.013);
+  assignSpeedLimits(berounPts);
+  console.log(`Extracted Line 171: ${(berounLenM / 1000).toFixed(2)} km (${berounPts.length} spline points)`);
 
-  // Identify tunnel portals so buildings & roads never float near portal cuttings
+  console.log('Extracting Line 122 (Praha hl.n. - Smíchov - Praha-Řepy / Pražský Semmering)...');
+  const rawRepy = extractMainlineFromRailSegments(railSegments, REPY_WAYPOINTS);
+  const repyPts = cleanAndResampleCenterline(rawRepy, 20);
+  const repyLenM = buildVerticalProfileAndGradeTerrain(repyPts, heights, stepX, stepZ, sampleTerrarium, 0.024);
+  assignRegionalSpeedLimits(repyPts, 70);
+  console.log(`Extracted Line 122: ${(repyLenM / 1000).toFixed(2)} km (${repyPts.length} spline points)`);
+
+  // Identify tunnel portals across BOTH routes so buildings & roads never float near portal cuttings
+  const allTrackPts = [...berounPts, ...repyPts];
   const tunnelPortalsXZ = [];
-  for (let i = 0; i < trackPts.length; i++) {
-    if (trackPts[i].structure === 'tunnel') {
-      if (i === 0 || trackPts[i - 1].structure !== 'tunnel') tunnelPortalsXZ.push([trackPts[i].x, trackPts[i].z]);
-      if (i === trackPts.length - 1 || trackPts[i + 1].structure !== 'tunnel') {
-        tunnelPortalsXZ.push([trackPts[i].x, trackPts[i].z]);
+  for (const pts of [berounPts, repyPts]) {
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].structure === 'tunnel') {
+        if (i === 0 || pts[i - 1].structure !== 'tunnel') tunnelPortalsXZ.push([pts[i].x, pts[i].z]);
+        if (i === pts.length - 1 || pts[i + 1].structure !== 'tunnel') tunnelPortalsXZ.push([pts[i].x, pts[i].z]);
       }
     }
   }
-  const nearTunnelPortal = (x, z, rad = 85) => {
+  const nearTunnelPortal = (x, z, rad = 95) => {
     const r2 = rad * rad;
     for (const [px, pz] of tunnelPortalsXZ) {
       if ((x - px) ** 2 + (z - pz) ** 2 < r2) return true;
@@ -1024,12 +1062,12 @@ async function main() {
     return false;
   };
 
-  // 4. Filter 3D buildings: keep tracks, stations, AND tunnel portals completely clear of OSM boxes
-  const distToTrackSq = (x, z) => {
+  // 4. Filter 3D buildings: keep tracks, stations, AND tunnel portals of BOTH routes completely clear
+  const distToAnyTrackSq = (x, z) => {
     let best = Infinity;
-    for (let i = 0; i < trackPts.length; i += 2) {
-      const dx = trackPts[i].x - x;
-      const dz = trackPts[i].z - z;
+    for (let i = 0; i < allTrackPts.length; i += 2) {
+      const dx = allTrackPts[i].x - x;
+      const dz = allTrackPts[i].z - z;
       const d2 = dx * dx + dz * dz;
       if (d2 < best) best = d2;
     }
@@ -1039,7 +1077,7 @@ async function main() {
   const keptBuildings = [];
   for (const b of rawBuildings) {
     if (nearTunnelPortal(b.cx, b.cz, 95)) continue;
-    const d2 = distToTrackSq(b.cx, b.cz);
+    const d2 = distToAnyTrackSq(b.cx, b.cz);
     if (d2 < 26 * 26) continue;
     if (d2 > 2200 * 2200) continue;
     const distM = Math.sqrt(d2);
@@ -1048,9 +1086,8 @@ async function main() {
     keptBuildings.push({ ...b, baseY, score, isCenter: distM < 450 ? 1 : 0 });
   }
   keptBuildings.sort((a, b) => b.score - a.score);
-  const finalBuildings = keptBuildings.slice(0, 14000);
+  const finalBuildings = keptBuildings.slice(0, 15000);
 
-  // Pack buildings into 20 bytes/building binary (exact format expected by AdaptiveBuildingsManager!)
   const bldgRawBuf = Buffer.alloc(finalBuildings.length * 20);
   for (let i = 0; i < finalBuildings.length; i++) {
     const b = finalBuildings[i];
@@ -1065,7 +1102,7 @@ async function main() {
     bldgRawBuf.writeInt16LE(b.isCenter, o + 18);
   }
 
-  // 5. Fetch z=12 regional landcover (forests + urban across the whole 36x26 km map so distant hills look rich!)
+  // 5. Fetch z=12 regional landcover (forests + urban across the 36x26 km map)
   const coverBox = tileRangeForBox(-HALF_SIZE_X, HALF_SIZE_X, -HALF_SIZE_Z, HALF_SIZE_Z, COVER_ZOOM);
   const coverCoords = [];
   for (let tx = coverBox.txMin; tx <= coverBox.txMax; tx++) {
@@ -1121,54 +1158,8 @@ async function main() {
     );
   });
 
-  // 6. Snap the 13 real stations to their exact arc-length `s` along the extracted centerline
-  const stations = [];
-  for (const wp of ROUTE_WAYPOINTS) {
-    if (!wp.isStation) continue;
-    const [wx, wz] = latLonToXZ(wp.lat, wp.lon);
-    let bestIdx = 0;
-    let bestD = Infinity;
-    for (let i = 0; i < trackPts.length; i++) {
-      const d = Math.hypot(trackPts[i].x - wx, trackPts[i].z - wz);
-      if (d < bestD) {
-        bestD = d;
-        bestIdx = i;
-      }
-    }
-    const p = trackPts[bestIdx];
-    let s = p.s;
-    if (wp.id === 'praha_hln') s = Math.max(150, s);
-    if (wp.id === 'beroun') s = Math.min(totalLenM - 150, s);
-    stations.push({
-      id: wp.id,
-      name: wp.name,
-      s: Math.round(s),
-      km: Math.round((s / 1000) * 10) / 10,
-      x: Math.round(p.x * 10) / 10,
-      y: Math.round(p.y * 10) / 10,
-      z: Math.round(p.z * 10) / 10,
-      tier: wp.tier,
-      platformLenM: wp.platformLenM,
-      side: wp.side,
-      schedMinFromPraha: wp.schedMin,
-    });
-  }
-  stations.sort((a, b) => a.s - b.s);
-
-  // 7. Logical real-world grade separation for every road crossing Line 171:
-  //    a) Road is bridge / layer > 0 / motorway / trunk -> 3D Road Overpass (nadjezd nad tratí) & clip ground ribbon
-  //    b) Rail is bridge (or within 100 m of rail bridge) -> Road passes UNDER rail bridge (NO level crossing!)
-  //    c) Rail is tunnel -> Road stays on surface hill above tunnel (NO level crossing!)
-  //    d) Ground-level secondary/primary road crossing open ground track -> True Level Crossing (PZZ)!
-  const crossings = [];
-  const roadOverpasses = [];
-  const nearStation = (s) => stations.some((st) => Math.abs(st.s - s) < 260);
-  const nearRailBridgeOrTunnel = (s) => {
-    for (const p of trackPts) {
-      if ((p.structure === 'bridge' || p.structure === 'tunnel') && Math.abs(p.s - s) < 120) return true;
-    }
-    return false;
-  };
+  // Reusable route finalizer (stations, grade-separated road overpasses, level crossings, signals)
+  const overpassPtsXZ = [];
   const segIntersect = (ax, az, bx, bz, cx, cz, dx, dz) => {
     const rX = bx - ax, rZ = bz - az;
     const sX = dx - cx, sZ = dz - cz;
@@ -1182,51 +1173,185 @@ async function main() {
     return null;
   };
 
-  const overpassPtsXZ = [];
-  for (const rd of roads) {
-    if (rd.c === 'r') continue;
-    const p = rd.p;
-    const isElevatedRoad = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't';
-    for (let j = 0; j < p.length - 2; j += 2) {
-      const cx = p[j], cz = p[j + 1], dx = p[j + 2], dz = p[j + 3];
-      for (let i = 0; i < trackPts.length - 1; i++) {
-        if (trackPts[i].structure === 'tunnel') continue;
-        const hit = segIntersect(trackPts[i].x, trackPts[i].z, trackPts[i + 1].x, trackPts[i + 1].z, cx, cz, dx, dz);
-        if (!hit) continue;
-        const s = trackPts[i].s + hit.t * (trackPts[i + 1].s - trackPts[i].s);
+  function assembleRouteJson(opts) {
+    const { id, name, waypoints, trackPts, totalLenM, electrified, electrifiedUntilS, trackCount } = opts;
 
-        if (isElevatedRoad) {
-          if (
-            s > 180 &&
-            s < totalLenM - 180 &&
-            trackPts[i].structure !== 'bridge' &&
-            !roadOverpasses.some((ov) => Math.abs(ov.s - s) < 110)
+    // Stations snapped along centerline
+    const stations = [];
+    const lastWpId = waypoints.filter((w) => w.isStation).slice(-1)[0]?.id;
+    for (const wp of waypoints) {
+      if (!wp.isStation) continue;
+      const [wx, wz] = latLonToXZ(wp.lat, wp.lon);
+      let bestIdx = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < trackPts.length; i++) {
+        const d = Math.hypot(trackPts[i].x - wx, trackPts[i].z - wz);
+        if (d < bestD) {
+          bestD = d;
+          bestIdx = i;
+        }
+      }
+      const p = trackPts[bestIdx];
+      let s = p.s;
+      if (wp.id === 'praha_hln') s = Math.max(150, s);
+      if (wp.id === lastWpId) s = Math.min(totalLenM - 150, s);
+      stations.push({
+        id: wp.id,
+        name: wp.name,
+        s: Math.round(s),
+        km: Math.round((s / 1000) * 10) / 10,
+        x: Math.round(p.x * 10) / 10,
+        y: Math.round(p.y * 10) / 10,
+        z: Math.round(p.z * 10) / 10,
+        tier: wp.tier,
+        platformLenM: wp.platformLenM,
+        side: wp.side,
+        schedMinFromPraha: wp.schedMin,
+      });
+    }
+    stations.sort((a, b) => a.s - b.s);
+
+    // Road overpasses & level crossings
+    const crossings = [];
+    const roadOverpasses = [];
+    const nearStation = (s) => stations.some((st) => Math.abs(st.s - s) < 220);
+    const nearRailBridgeOrTunnel = (s) => {
+      for (const p of trackPts) {
+        if ((p.structure === 'bridge' || p.structure === 'tunnel') && Math.abs(p.s - s) < 110) return true;
+      }
+      return false;
+    };
+
+    for (const rd of roads) {
+      if (rd.c === 'r') continue;
+      const p = rd.p;
+      const isElevatedRoad = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't';
+      for (let j = 0; j < p.length - 2; j += 2) {
+        const cx = p[j], cz = p[j + 1], dx = p[j + 2], dz = p[j + 3];
+        for (let i = 0; i < trackPts.length - 1; i++) {
+          if (trackPts[i].structure === 'tunnel') continue;
+          const hit = segIntersect(trackPts[i].x, trackPts[i].z, trackPts[i + 1].x, trackPts[i + 1].z, cx, cz, dx, dz);
+          if (!hit) continue;
+          const s = trackPts[i].s + hit.t * (trackPts[i + 1].s - trackPts[i].s);
+
+          if (isElevatedRoad) {
+            if (
+              s > 180 &&
+              s < totalLenM - 180 &&
+              trackPts[i].structure !== 'bridge' &&
+              !roadOverpasses.some((ov) => Math.abs(ov.s - s) < 110)
+            ) {
+              const widthM = rd.c === 'm' ? 18 : rd.c === 't' ? 14 : rd.c === 'p' ? 11 : 9;
+              roadOverpasses.push({
+                s: Math.round(s),
+                roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000,
+                widthM,
+                roadClass: rd.c,
+              });
+              overpassPtsXZ.push([hit.ix, hit.iz]);
+            }
+          } else if (
+            s > 1800 &&
+            s < totalLenM - 500 &&
+            !nearStation(s) &&
+            !nearRailBridgeOrTunnel(s) &&
+            !crossings.some((cr) => Math.abs(cr.s - s) < 380)
           ) {
-            const widthM = rd.c === 'm' ? 18 : rd.c === 't' ? 14 : rd.c === 'p' ? 11 : 9;
-            roadOverpasses.push({
-              s: Math.round(s),
-              roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000,
-              widthM,
-              roadClass: rd.c,
-            });
-            overpassPtsXZ.push([hit.ix, hit.iz]);
+            crossings.push({ s: Math.round(s), roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000 });
           }
-        } else if (
-          s > 1800 &&
-          s < totalLenM - 800 &&
-          !nearStation(s) &&
-          !nearRailBridgeOrTunnel(s) &&
-          !crossings.some((cr) => Math.abs(cr.s - s) < 420)
-        ) {
-          crossings.push({ s: Math.round(s), roadAngleRad: Math.round(hit.roadAngle * 1000) / 1000 });
         }
       }
     }
-  }
-  roadOverpasses.sort((a, b) => a.s - b.s);
-  crossings.sort((a, b) => a.s - b.s);
+    roadOverpasses.sort((a, b) => a.s - b.s);
+    crossings.sort((a, b) => a.s - b.s);
 
-  // Strip temporary metadata & filter out ground road ribbons crossing directly over an overpass (3D bridge renders it instead!)
+    // Signals along active track(s)
+    const signals = [];
+    let sigIdx = 1;
+    for (const dir of [1, -1]) {
+      const ordered = dir === 1 ? stations : [...stations].reverse();
+      const trackIndex = trackCount === 1 ? 0 : dir === 1 ? 0 : 1;
+      for (let i = 0; i < ordered.length; i++) {
+        const st = ordered[i];
+        const halfPlat = st.platformLenM * 0.5;
+        if (i < ordered.length - 1) {
+          const depS = st.s + dir * (halfPlat + 28);
+          if (depS > 40 && depS < totalLenM - 40) {
+            signals.push({ id: `S${sigIdx++}`, kind: 'departure', stationId: st.id, s: Math.round(depS), dir, trackIndex });
+          }
+        }
+        if (i > 0) {
+          const prevSt = ordered[i - 1];
+          const gap = Math.abs(st.s - prevSt.s);
+          if (gap > 950) {
+            const entryS = st.s - dir * Math.min(720, gap * 0.42);
+            signals.push({ id: `S${sigIdx++}`, kind: 'distant', stationId: st.id, s: Math.round(entryS), dir, trackIndex });
+          }
+          if (gap > 3200) {
+            const midS = (st.s + prevSt.s) * 0.5;
+            signals.push({ id: `S${sigIdx++}`, kind: 'block', stationId: st.id, s: Math.round(midS), dir, trackIndex });
+          }
+        }
+      }
+    }
+
+    return {
+      id,
+      name,
+      electrified,
+      electrifiedUntilS,
+      trackCount,
+      trackGaugeM: 1.435,
+      trackSpacingM: trackCount === 1 ? 0 : 4.2,
+      lengthM: Math.round(totalLenM),
+      points: trackPts.map((p) => ({
+        s: Math.round(p.s * 10) / 10,
+        x: Math.round(p.x * 10) / 10,
+        y: Math.round(p.y * 100) / 100,
+        z: Math.round(p.z * 10) / 10,
+        st: p.structure === 'bridge' ? 'b' : p.structure === 'tunnel' ? 't' : p.structure === 'embankment' ? 'e' : 'g',
+        v: p.maxSpeedKmh,
+      })),
+      stations,
+      signals,
+      crossings,
+      roadOverpasses,
+    };
+  }
+
+  const berounRoute = assembleRouteJson({
+    id: 'praha-beroun',
+    name: 'Trať 171: Praha hl.n. – Beroun (Linka S7)',
+    waypoints: ROUTE_WAYPOINTS,
+    trackPts: berounPts,
+    totalLenM: berounLenM,
+    electrified: '3kV_DC',
+    electrifiedUntilS: undefined,
+    trackCount: 2,
+  });
+
+  // Electrification ends right past Praha-Smíchov on Pražský Semmering!
+  const smichovS = repyPts.reduce(
+    (best, p) => {
+      const [sx, sz] = latLonToXZ(50.06098, 14.40800);
+      const d = Math.hypot(p.x - sx, p.z - sz);
+      return d < best.d ? { d, s: p.s } : best;
+    },
+    { d: Infinity, s: 4700 },
+  ).s;
+
+  const repyRoute = assembleRouteJson({
+    id: 'praha-repy',
+    name: 'Trať 122: Praha hl.n. – Praha-Řepy (Pražský Semmering / S65)',
+    waypoints: REPY_WAYPOINTS,
+    trackPts: repyPts,
+    totalLenM: repyLenM,
+    electrified: '3kV_DC',
+    electrifiedUntilS: Math.round(smichovS + 260),
+    trackCount: 1,
+  });
+
+  // Filter out ground road ribbons crossing directly over an overpass on EITHER route
   const cleanRoads = [];
   for (const rd of roads) {
     const isElevated = Boolean(rd.b) || (rd.l || 0) > 0 || rd.c === 'm' || rd.c === 't';
@@ -1246,59 +1371,7 @@ async function main() {
     cleanRoads.push({ c: rd.c, p: rd.p });
   }
 
-  // 8. Place realistic Czech railway signals along both tracks (dir +1 Praha->Beroun and dir -1 Beroun->Praha)
-  const signals = [];
-  let sigIdx = 1;
-  for (const dir of [1, -1]) {
-    const ordered = dir === 1 ? stations : [...stations].reverse();
-    for (let i = 0; i < ordered.length; i++) {
-      const st = ordered[i];
-      const halfPlat = st.platformLenM * 0.5;
-
-      if (i < ordered.length - 1) {
-        const depS = st.s + dir * (halfPlat + 28);
-        if (depS > 40 && depS < totalLenM - 40) {
-          signals.push({
-            id: `S${sigIdx++}`,
-            kind: 'departure',
-            stationId: st.id,
-            s: Math.round(depS),
-            dir,
-            trackIndex: dir === 1 ? 0 : 1,
-          });
-        }
-      }
-
-      if (i > 0) {
-        const prevSt = ordered[i - 1];
-        const gap = Math.abs(st.s - prevSt.s);
-        if (gap > 1100) {
-          const entryS = st.s - dir * Math.min(780, gap * 0.42);
-          signals.push({
-            id: `S${sigIdx++}`,
-            kind: 'distant',
-            stationId: st.id,
-            s: Math.round(entryS),
-            dir,
-            trackIndex: dir === 1 ? 0 : 1,
-          });
-        }
-        if (gap > 3200) {
-          const midS = (st.s + prevSt.s) * 0.5;
-          signals.push({
-            id: `S${sigIdx++}`,
-            kind: 'block',
-            stationId: st.id,
-            s: Math.round(midS),
-            dir,
-            trackIndex: dir === 1 ? 0 : 1,
-          });
-        }
-      }
-    }
-  }
-
-  // 9. Serialize all assets
+  // Serialize DEM + metadata + BOTH routes + shared scenery
   const int16 = new Int16Array(heights.length);
   let minElev = Infinity, maxElev = -Infinity;
   for (let i = 0; i < heights.length; i++) {
@@ -1308,33 +1381,12 @@ async function main() {
     int16[i] = Math.round(h * 10);
   }
 
-  const routeJson = {
-    id: 'praha-beroun',
-    name: 'Trať 171: Praha hl.n. – Beroun (Linka S7)',
-    electrified: '3kV_DC',
-    trackGaugeM: 1.435,
-    trackSpacingM: 4.2,
-    lengthM: Math.round(totalLenM),
-    points: trackPts.map((p) => ({
-      s: Math.round(p.s * 10) / 10,
-      x: Math.round(p.x * 10) / 10,
-      y: Math.round(p.y * 100) / 100,
-      z: Math.round(p.z * 10) / 10,
-      st: p.structure === 'bridge' ? 'b' : p.structure === 'tunnel' ? 't' : p.structure === 'embankment' ? 'e' : 'g',
-      v: p.maxSpeedKmh,
-    })),
-    stations,
-    signals,
-    crossings,
-    roadOverpasses,
-  };
-
   await fs.writeFile(path.join(OUT_DIR, 'elevation.bin'), Buffer.from(int16.buffer));
   await fs.writeFile(
     path.join(OUT_DIR, 'metadata.json'),
     JSON.stringify(
       {
-        region: 'Koridor Praha hl.n. – Beroun (36×26 km)',
+        region: 'Koridor Praha hl.n. – Beroun & Praha-Řepy (36×26 km)',
         originLat: ORIGIN_LAT,
         originLon: ORIGIN_LON,
         halfSizeX: HALF_SIZE_X,
@@ -1351,20 +1403,21 @@ async function main() {
       2,
     ),
   );
-  await fs.writeFile(path.join(OUT_DIR, 'route.json'), JSON.stringify(routeJson));
+  await fs.writeFile(path.join(OUT_DIR, 'route.json'), JSON.stringify(berounRoute));
+  await fs.writeFile(path.join(OUT_DIR, 'route-repy.json'), JSON.stringify(repyRoute));
   await fs.writeFile(path.join(OUT_DIR, 'infra.json'), JSON.stringify({ water, waterways, roads: cleanRoads }));
   await fs.writeFile(path.join(OUT_DIR, 'cover.json'), JSON.stringify({ forest, urban }));
   await fs.writeFile(path.join(OUT_DIR, 'buildings.bin'), bldgRawBuf);
 
-  const bridges = trackPts.filter((p) => p.structure === 'bridge').length;
-  const tunnels = trackPts.filter((p) => p.structure === 'tunnel').length;
   console.log(
-    `Done! Praha-Beroun (${(totalLenM / 1000).toFixed(2)} km): stations=${stations.length}, signals=${signals.length}, crossings=${crossings.length}, roadOverpasses=${roadOverpasses.length}, bridges=${bridges}pts, tunnels=${tunnels}pts`,
+    `Done! Line 171 Beroun: ${(berounLenM / 1000).toFixed(2)} km (stations=${berounRoute.stations.length}, overpasses=${berounRoute.roadOverpasses.length}, crossings=${berounRoute.crossings.length})`,
+  );
+  console.log(
+    `Done! Line 122 Řepy (Semmering): ${(repyLenM / 1000).toFixed(2)} km (stations=${repyRoute.stations.length}, electrifiedUntil=${repyRoute.electrifiedUntilS}m, overpasses=${repyRoute.roadOverpasses.length}, crossings=${repyRoute.crossings.length})`,
   );
   console.log(
     `Scenery: water=${water.length}, waterways=${waterways.length}, roads=${cleanRoads.length}, forest=${forest.length}, urban=${urban.length}, buildings=${finalBuildings.length}`,
   );
-  console.log(`Elevation range: ${minElev.toFixed(1)} m .. ${maxElev.toFixed(1)} m`);
 }
 
 main().catch((err) => {

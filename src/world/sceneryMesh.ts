@@ -285,7 +285,8 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
     crGroup.position.set(smp.x, smp.y, smp.z);
     crGroup.rotation.y = yaw;
 
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.14, 7.2), crossDeckMat);
+    const deckW = halfSp * 2 + 7.3;
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(deckW, 0.14, 7.2), crossDeckMat);
     deck.position.set(0, -0.05, 0);
     crGroup.add(deck);
 
@@ -293,7 +294,7 @@ export function buildSceneryWorld(spline: TrackSpline, terrain: TerrainQuery): S
     const lampMatR = new THREE.MeshBasicMaterial({ color: '#2b1818' });
 
     const makeGate = (side: -1 | 1): THREE.Group => {
-      const gx = side * 6.0;
+      const gx = side * (halfSp + 3.9);
       const gz = side * 3.1;
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.35, 0.28), mastGreyMat);
       post.position.set(gx, 0.65, gz);

@@ -58,7 +58,12 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
   const group = new THREE.Group();
   const chunks: CatenaryChunk[] = [];
 
-  if (spline.route.electrified === 'none') {
+  const elecEnd =
+    spline.route.electrifiedUntilS !== undefined
+      ? Math.min(spline.lengthM, spline.route.electrifiedUntilS)
+      : spline.lengthM;
+
+  if (spline.route.electrified === 'none' || elecEnd <= 1) {
     return { group, updateLod() {} };
   }
 
@@ -72,9 +77,12 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
   const strutGeo = new THREE.BoxGeometry(3.35, 0.08, 0.08);
   const insGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.36, 6);
 
-  const halfSp = spline.halfTrackSpacingM; // 2.1 m
-  const mastLat = halfSp + 2.85; // 4.95 m from centerline on each side
-  const totalLen = spline.lengthM;
+  const single = spline.trackCount === 1;
+  const halfSp = spline.halfTrackSpacingM; // 0 on single-track, 2.1 on double-track
+  const mastLat = halfSp + 2.85; // 2.85 m or 4.95 m from centerline
+  const mastSides = single ? [1] : [-1, 1];
+  const trackLats = single ? [0] : [-halfSp, halfSp];
+  const totalLen = elecEnd;
   const numChunks = Math.ceil(totalLen / CHUNK_LEN_M);
   const dummy = new THREE.Object3D();
 
@@ -94,7 +102,7 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
       if (smp.structure !== 'tunnel') mastS.push(spans[i]);
     }
 
-    const totalMasts = mastS.length * 2;
+    const totalMasts = mastS.length * mastSides.length;
     if (totalMasts > 0) {
       const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, totalMasts);
       const armInst = new THREE.InstancedMesh(armGeo, armMat, totalMasts);
@@ -106,7 +114,7 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
         const smp = spline.sample(s, 0);
         const yaw = Math.atan2(smp.tx, smp.tz);
 
-        for (const side of [-1, 1]) {
+        for (const side of mastSides) {
           // Mast vertical pole
           const mx = smp.x + smp.rx * (side * mastLat);
           const mz = smp.z + smp.rz * (side * mastLat);
@@ -146,7 +154,7 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
       chunkGroup.add(mastInst, armInst, strutInst, insInst);
     }
 
-    // Contact wire + parabolic messenger wire + vertical droppers for both tracks
+    // Contact wire + parabolic messenger wire + vertical droppers for active track(s)
     const wirePos: number[] = [];
     for (let i = 0; i < spans.length - 1; i++) {
       const s0 = spans[i];
@@ -158,7 +166,7 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
       const zig0 = i % 2 === 0 ? 0.16 : -0.16;
       const zig1 = -zig0;
 
-      for (const trackLat of [-halfSp, halfSp]) {
+      for (const trackLat of trackLats) {
         for (let st = 0; st < subSteps; st++) {
           const t0 = st / subSteps;
           const t1 = (st + 1) / subSteps;

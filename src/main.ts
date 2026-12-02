@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import regioPanter640Json from './trains/regioPanter640.json';
 import regioPanter650Json from './trains/regioPanter650.json';
+import regioFox847Json from './trains/regioFox847.json';
 import type { TrainSpec } from './trains/types';
 import { TrainAudio } from './audio/trainSound';
 import { TrainControls, type CameraMode } from './input/trainControls';
@@ -12,17 +13,17 @@ import { buildServicePresets, TimetableService } from './rail/timetable';
 import { TrainInstrumentPanel } from './ui/instruments';
 import { buildTopBar } from './ui/menu';
 import { RailMapPanel } from './ui/navMap';
-import { buildCatenaryWorld } from './world/catenaryMesh';
+import { buildCatenaryWorld, type CatenaryWorldHandle } from './world/catenaryMesh';
 import { fetchLiveMetar, getPragueTimeHours } from './world/metar';
-import { buildSceneryWorld } from './world/sceneryMesh';
-import { buildStationsWorld } from './world/stationMesh';
+import { buildSceneryWorld, type SceneryWorldHandle } from './world/sceneryMesh';
+import { buildStationsWorld, type StationWorldHandle } from './world/stationMesh';
 import {
   AdaptiveBuildingsManager,
   appendCoverWorldAsync,
   appendInfraWorldAsync,
   buildBaseTerrainWorld,
 } from './world/terrainMesh';
-import { buildTrackWorld } from './world/trackMesh';
+import { buildTrackWorld, type TrackWorldHandle } from './world/trackMesh';
 import { TrainVisualModel } from './world/trainMesh';
 import { WeatherSystem } from './world/weather';
 import type { CoverData, InfraData, RegionMetadata, RouteData } from './world/types';
@@ -30,24 +31,37 @@ import type { CoverData, InfraData, RegionMetadata, RouteData } from './world/ty
 const TRAIN_LIST: TrainSpec[] = [
   regioPanter640Json as TrainSpec,
   regioPanter650Json as TrainSpec,
+  regioFox847Json as TrainSpec,
 ];
+
+interface BuiltRouteWorld {
+  route: RouteData;
+  spline: TrackSpline;
+  container: THREE.Group;
+  trackWorld: TrackWorldHandle;
+  catenaryWorld: CatenaryWorldHandle;
+  stationsWorld: StationWorldHandle;
+  sceneryWorld: SceneryWorldHandle;
+}
 
 async function loadCoreCorridorData(): Promise<{
   meta: RegionMetadata;
   elevBuffer: ArrayBuffer;
-  route: RouteData;
+  routes: RouteData[];
 }> {
-  const [metaRes, elevRes, routeRes] = await Promise.all([
+  const [metaRes, elevRes, routeBerounRes, routeRepyRes] = await Promise.all([
     fetch('./data/praha-beroun/metadata.json'),
     fetch('./data/praha-beroun/elevation.bin'),
     fetch('./data/praha-beroun/route.json'),
+    fetch('./data/praha-beroun/route-repy.json'),
   ]);
-  const [meta, elevBuffer, route] = await Promise.all([
+  const [meta, elevBuffer, routeBeroun, routeRepy] = await Promise.all([
     metaRes.json() as Promise<RegionMetadata>,
     elevRes.arrayBuffer(),
-    routeRes.json() as Promise<RouteData>,
+    routeBerounRes.json() as Promise<RouteData>,
+    routeRepyRes.json() as Promise<RouteData>,
   ]);
-  return { meta, elevBuffer, route };
+  return { meta, elevBuffer, routes: [routeBeroun, routeRepy] };
 }
 
 async function bootstrap(): Promise<void> {
@@ -65,14 +79,14 @@ async function bootstrap(): Promise<void> {
   const isTouch = detectTouchDevice();
   const loadPill = document.createElement('div');
   loadPill.className = 'load-pill';
-  loadPill.textContent = 'Načítám trať Praha hl.n. – Beroun…';
+  loadPill.textContent = 'Načítám tratě Praha–Beroun & Praha–Řepy…';
   document.body.appendChild(loadPill);
 
-  // PHASE 1: Corridor terrain + Line 171 route geometry + stations + catenary + signals
-  const { meta, elevBuffer, route } = await loadCoreCorridorData();
+  // PHASE 1: Shared corridor terrain + Line 171 & Line 122 route geometry
+  const { meta, elevBuffer, routes } = await loadCoreCorridorData();
   const terrain = new TerrainQuery(meta, elevBuffer);
-  const spline = new TrackSpline(route);
-  const services = buildServicePresets(route);
+  const routeMap = new Map<string, RouteData>(routes.map((r) => [r.id, r]));
+  const services = buildServicePresets(routes);
 
   const renderer = new THREE.WebGLRenderer({ antialias: !isTouch, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : 2));
@@ -109,21 +123,44 @@ async function bootstrap(): Promise<void> {
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
   if (isTouch) weather.setMaxVisibilityKm(12);
 
-  // Build core 3D railway world
+  // Cache 3D route worlds per routeId so switching between Line 171 & Line 122 is instant!
+  const builtRoutes = new Map<string, BuiltRouteWorld>();
+  const getOrBuildRouteWorld = (routeId: string): BuiltRouteWorld => {
+    const existing = builtRoutes.get(routeId);
+    if (existing) return existing;
+    const r = routeMap.get(routeId) ?? routes[0];
+    const sp = new TrackSpline(r);
+    const container = new THREE.Group();
+    const tw = buildTrackWorld(sp);
+    const cw = buildCatenaryWorld(sp);
+    const sw = buildStationsWorld(sp);
+    const scw = buildSceneryWorld(sp, terrain);
+    container.add(tw.group, cw.group, sw.group, scw.group);
+    const built: BuiltRouteWorld = {
+      route: r,
+      spline: sp,
+      container,
+      trackWorld: tw,
+      catenaryWorld: cw,
+      stationsWorld: sw,
+      sceneryWorld: scw,
+    };
+    builtRoutes.set(r.id, built);
+    return built;
+  };
+
+  let activeWorld = getOrBuildRouteWorld(routes[0].id);
+  let route = activeWorld.route;
+  let spline = activeWorld.spline;
+  let trackWorld = activeWorld.trackWorld;
+  let catenaryWorld = activeWorld.catenaryWorld;
+  let stationsWorld = activeWorld.stationsWorld;
+  let sceneryWorld = activeWorld.sceneryWorld;
+
+  // Shared DEM terrain (Vinohradské tunely portals are identical for both routes!)
   const worldGroup = buildBaseTerrainWorld(terrain, spline);
   scene.add(worldGroup);
-
-  const trackWorld = buildTrackWorld(spline);
-  scene.add(trackWorld.group);
-
-  const catenaryWorld = buildCatenaryWorld(spline);
-  scene.add(catenaryWorld.group);
-
-  const stationsWorld = buildStationsWorld(spline);
-  scene.add(stationsWorld.group);
-
-  const sceneryWorld = buildSceneryWorld(spline, terrain);
-  scene.add(sceneryWorld.group);
+  scene.add(activeWorld.container);
 
   const buildingsManager = new AdaptiveBuildingsManager();
   scene.add(buildingsManager.group);
@@ -152,7 +189,7 @@ async function bootstrap(): Promise<void> {
   let tracksideSide: -1 | 1 = 1;
 
   const timetable = new TimetableService(route, currentService);
-  const physics = new TrainPhysics(currentTrain, spline);
+  let physics = new TrainPhysics(currentTrain, spline);
   const trainModel = new TrainVisualModel(currentTrain);
   scene.add(trainModel.group);
 
@@ -160,14 +197,47 @@ async function bootstrap(): Promise<void> {
   let topBarHandle!: ReturnType<typeof buildTopBar>;
   let railMap!: RailMapPanel;
 
+  const setTrain = (next: TrainSpec) => {
+    currentTrain = next;
+    physics.setTrainSpec(next);
+    trainModel.rebuild(next);
+    trainModel.setCabViewMode(cameraMode === 'cab');
+    instruments.setTrain(next);
+    topBarHandle?.setTrainValue(next.id);
+  };
+
+  const switchRouteIfNeeded = (targetRouteId: string) => {
+    if (targetRouteId === route.id) return;
+    scene.remove(activeWorld.container);
+    activeWorld = getOrBuildRouteWorld(targetRouteId);
+    route = activeWorld.route;
+    spline = activeWorld.spline;
+    trackWorld = activeWorld.trackWorld;
+    catenaryWorld = activeWorld.catenaryWorld;
+    stationsWorld = activeWorld.stationsWorld;
+    sceneryWorld = activeWorld.sceneryWorld;
+    scene.add(activeWorld.container);
+
+    physics = new TrainPhysics(currentTrain, spline);
+    timetable.setRoute(route);
+    railMap.setRoute(route);
+  };
+
   const applyService = (service = currentService, startStationId?: string) => {
     currentService = service;
+    switchRouteIfNeeded(service.routeId);
+    // Auto-select RegioFox 847 when switching from an electric train to the non-electrified Semmering route
+    if (service.recommendedTrainId && currentTrain.propulsion === 'electric') {
+      const rec = TRAIN_LIST.find((t) => t.id === service.recommendedTrainId);
+      if (rec) setTrain(rec);
+    }
     const spawn = timetable.startService(service, startStationId);
     physics.reset(spawn.startS, spawn.dir, spawn.trackIndex, true);
     controls.resetForService(true);
     weather.setTimeHours(timetable.clockSec / 3600);
     tracksideAnchorS = spawn.startS + spawn.dir * 165;
     trainModel.setCabViewMode(cameraMode === 'cab');
+    topBarHandle?.setServiceValue(service.id);
   };
 
   const cycleCamera = () => {
@@ -223,12 +293,7 @@ async function bootstrap(): Promise<void> {
   topBarHandle = buildTopBar(topBarEl, TRAIN_LIST, services, weather.state, {
     onTrainChange: (id) => {
       const next = TRAIN_LIST.find((t) => t.id === id);
-      if (!next) return;
-      currentTrain = next;
-      physics.setTrainSpec(next);
-      trainModel.rebuild(next);
-      trainModel.setCabViewMode(cameraMode === 'cab');
-      instruments.setTrain(next);
+      if (next) setTrain(next);
     },
     onServiceChange: (serviceId) => {
       const next = services.find((s) => s.id === serviceId);
@@ -276,8 +341,16 @@ async function bootstrap(): Promise<void> {
 
   // Lightweight inspection helper for automated route QA screenshots
   (window as unknown as Record<string, unknown>).__trainSim = {
+    selectService(serviceId: string) {
+      const next = services.find((s) => s.id === serviceId);
+      if (next) applyService(next);
+    },
+    selectTrain(trainId: string) {
+      const next = TRAIN_LIST.find((t) => t.id === trainId);
+      if (next) setTrain(next);
+    },
     jumpTo(s: number, camMode?: CameraMode, timeHour?: number, headlights?: 0 | 1 | 2) {
-      physics.reset(s, 1, 0, false);
+      physics.reset(s, currentService.dir, currentService.trackIndex, false);
       controls.state.doorsOpen = false;
       if (headlights !== undefined) controls.state.headlights = headlights;
       if (timeHour !== undefined) weather.setTimeHours(timeHour);
@@ -291,9 +364,12 @@ async function bootstrap(): Promise<void> {
       sceneryWorld.updateLod(physics.carPoses[0].position);
     },
     getRouteSummary: () => ({
+      routeId: route.id,
+      trainId: currentTrain.id,
       tunnels: spline.tunnelSpans,
       overpasses: route.roadOverpasses,
       crossings: route.crossings,
+      stations: route.stations.map((st) => ({ id: st.id, name: st.name, s: st.s })),
     }),
   };
 
@@ -436,9 +512,11 @@ async function bootstrap(): Promise<void> {
     railMap.updateTrain(telemetry.x, telemetry.z, telemetry.headingDeg, (id) => timetable.getSignalAspect(id));
 
     audio.update({
+      propulsion: telemetry.propulsion,
+      engineRpm: telemetry.engineRpm,
       speedKmh: telemetry.speedKmh,
       effortFrac: telemetry.effortFrac,
-      linePowered: telemetry.lineVoltageKv > 0.5,
+      linePowered: telemetry.linePowered,
       brakeCylBar: telemetry.brakeCylBar,
       odometerM: telemetry.odometerM,
       horn: controls.state.horn,

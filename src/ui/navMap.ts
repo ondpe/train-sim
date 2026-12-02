@@ -24,8 +24,10 @@ export class RailMapPanel {
   private readonly baseCtx: CanvasRenderingContext2D;
   private readonly footerEl: HTMLElement;
   private readonly btnFollow: HTMLButtonElement;
+  private readonly titleMainEl: HTMLElement;
+  private readonly titleSubEl: HTMLElement;
 
-  private readonly route: RouteData;
+  private route: RouteData;
   private readonly callbacks: RailMapCallbacks;
   private infra: InfraData | null = null;
   private cover: CoverData | null = null;
@@ -64,13 +66,13 @@ export class RailMapPanel {
     this.drawer.innerHTML = `
       <div class="nav-header">
         <div class="nav-title">
-          <strong>Trať 171 • S7</strong>
-          <span class="nav-sub">Praha hl.n. – Beroun (${(route.lengthM / 1000).toFixed(1)} km • ${route.stations.length} stanic)</span>
+          <strong id="nav-title-main"></strong>
+          <span id="nav-title-sub" class="nav-sub"></span>
         </div>
         <div class="nav-actions">
           <button id="nav-btn-flw" class="bar-btn icon-btn active" title="Sledovat vlak">${ICO_FOLLOW}</button>
           <button id="nav-btn-center" class="bar-btn icon-btn" title="Vycentrovat na vlak">${ICO_TARGET}</button>
-          <button id="nav-btn-all" class="bar-btn icon-btn" title="Celá trať Praha–Beroun">${ICO_FIT}</button>
+          <button id="nav-btn-all" class="bar-btn icon-btn" title="Celá trať">${ICO_FIT}</button>
           <button id="nav-close-btn" class="bar-btn icon-btn" title="Zavřít mapu [N]">${ICO_CLOSE}</button>
         </div>
       </div>
@@ -87,9 +89,22 @@ export class RailMapPanel {
     this.baseCtx = this.baseCanvas.getContext('2d')!;
     this.footerEl = this.drawer.querySelector('#nav-footer') as HTMLElement;
     this.btnFollow = this.drawer.querySelector('#nav-btn-flw') as HTMLButtonElement;
+    this.titleMainEl = this.drawer.querySelector('#nav-title-main') as HTMLElement;
+    this.titleSubEl = this.drawer.querySelector('#nav-title-sub') as HTMLElement;
 
     this.bindUi();
     this.resizeCanvas();
+    this.setRoute(route);
+  }
+
+  setRoute(route: RouteData): void {
+    this.route = route;
+    const isRepy = route.id === 'praha-repy';
+    this.titleMainEl.textContent = isRepy ? 'Trať 122 • S65 Semmering' : 'Trať 171 • S7';
+    this.titleSubEl.textContent = isRepy
+      ? `Praha hl.n. – Praha-Řepy (${(route.lengthM / 1000).toFixed(1)} km • ${route.stations.length} stanic)`
+      : `Praha hl.n. – Beroun (${(route.lengthM / 1000).toFixed(1)} km • ${route.stations.length} stanic)`;
+    this.hoveredStation = null;
     this.fitRoute();
   }
 

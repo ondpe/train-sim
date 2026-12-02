@@ -52,6 +52,9 @@ export interface TrainTelemetry {
   brakePipeBar: number;
   brakeCylBar: number;
   lineVoltageKv: number;
+  propulsion: 'electric' | 'diesel';
+  engineRpm: number;
+  linePowered: boolean;
   wheelSlip: boolean;
   doorOpenFrac: number;
   pantographFrac: number;
@@ -76,9 +79,9 @@ export class TrainPhysics {
 
   /** Arc-length of the train CENTER along route (m) */
   s = 200;
-  /** Service direction along spline (+1 = Praha->Beroun, -1 = Beroun->Praha) */
+  /** Service direction along spline (+1 = Praha->Beroun/Řepy, -1 = return) */
   serviceDir: 1 | -1 = 1;
-  /** Active double-track index (0 = Praha->Beroun, 1 = Beroun->Praha) */
+  /** Active track index (0 on single-track, 0/1 on double-track) */
   trackIndex: 0 | 1 = 0;
 
   /** Signed velocity along `serviceDir` (m/s, positive = moving in service direction) */
@@ -90,6 +93,7 @@ export class TrainPhysics {
   brakeCylBar = 1.6;
   doorOpenFrac = 1.0;
   pantographFrac = 1.0;
+  engineRpm = 750;
   wheelSlip = false;
   spadTripped = false;
   spadMessage = '';
@@ -191,12 +195,13 @@ export class TrainPhysics {
     if (this.doorOpenFrac < doorTarget) this.doorOpenFrac = Math.min(1, this.doorOpenFrac + dt * doorRate);
     else if (this.doorOpenFrac > doorTarget) this.doorOpenFrac = Math.max(0, this.doorOpenFrac - dt * doorRate);
 
-    const pantoTarget = inputs.pantographUp ? 1 : 0;
+    const isDiesel = sp.propulsion === 'diesel';
+    const pantoTarget = isDiesel ? 0 : inputs.pantographUp ? 1 : 0;
     const pantoRate = 1 / 2.5;
     if (this.pantographFrac < pantoTarget) this.pantographFrac = Math.min(1, this.pantographFrac + dt * pantoRate);
     else if (this.pantographFrac > pantoTarget) this.pantographFrac = Math.max(0, this.pantographFrac - dt * pantoRate);
 
-    const linePowered = this.spline.route.electrified !== 'none' && this.pantographFrac > 0.92;
+    const linePowered = isDiesel || (this.spline.isElectrifiedAt(this.s) && this.pantographFrac > 0.92);
     const doorsInterlock = this.doorOpenFrac > 0.02;
 
     // 2. Determine commanded traction & brake (discrete notches -4..+4, notch 0 = hold current speed!)
@@ -218,7 +223,7 @@ export class TrainPhysics {
       const targetMps = Math.min(targetKmh, sp.maxSpeedKmh) / 3.6;
       const signedTarget = targetMps * inputs.reverser;
       const err = signedTarget - this.speedMps;
-      // Smooth PI-like proportional speed hold (gentle traction uphill, gentle EDB downhill)
+      // Smooth PI-like proportional speed hold (gentle traction uphill, gentle EDB/retarder downhill)
       if (err > 0.08) {
         cmdTraction = Math.min(0.85, err * 0.45);
       } else if (err < -0.12) {
@@ -229,12 +234,21 @@ export class TrainPhysics {
       else if (inputs.notch < 0) cmdBrake = Math.min(1, -inputs.notch / 4);
     }
 
-    // Interlocks: no traction if doors open, reverser neutral, or pantograph down
+    // Interlocks: no traction if doors open, reverser neutral, or electric unit unpowered
     if (doorsInterlock || inputs.reverser === 0 || !linePowered) {
       cmdTraction = 0;
     }
     // Holding brake when standing still with doors open, notch 0 at rest, or zero traction
     const holdingBrake = Math.abs(this.speedMps) < 0.08 && cmdTraction < 0.02;
+
+    // Simulate MTU diesel engine RPM (750 idle .. 2100 full load) for RegioFox 847
+    if (isDiesel) {
+      const speedFrac = Math.min(1, Math.abs(this.speedMps) / (sp.maxSpeedKmh / 3.6));
+      const targetRpm = 750 + cmdTraction * 1180 + speedFrac * 240;
+      this.engineRpm += (targetRpm - this.engineRpm) * Math.min(1, dt * 2.8);
+    } else {
+      this.engineRpm = 0;
+    }
 
     // 3. Pneumatic brake pipe & cylinder dynamics (realistic ~1.8s lag)
     const targetPipe = emergency ? 0.0 : holdingBrake ? 4.4 : 5.0 - cmdBrake * 1.5;
@@ -244,14 +258,13 @@ export class TrainPhysics {
     this.brakePipeBar += (targetPipe - this.brakePipeBar) * Math.min(1, dt * pipeRate);
     this.brakeCylBar += (targetCyl - this.brakeCylBar) * Math.min(1, dt * cylRate);
 
-    // 4. Tractive force (hyperbolic electric EMU curve + rain adhesion limit)
+    // 4. Tractive force (hyperbolic curve + rain adhesion limit)
     const absV = Math.abs(this.speedMps);
     const maxV = sp.maxSpeedKmh / 3.6;
     let rawTrac = 0;
     if (cmdTraction > 0 && absV < maxV + 0.5) {
       const speedClamp = Math.max(0.5, absV);
       const maxAtV = Math.min(sp.maxTractiveForceN, sp.maxPowerW / speedClamp);
-      // Soft governor taper near Vmax (160 km/h)
       const gov = absV > maxV - 1.5 ? Math.max(0, (maxV + 0.3 - absV) / 1.8) : 1;
       rawTrac = maxAtV * cmdTraction * gov;
     }
@@ -263,14 +276,13 @@ export class TrainPhysics {
     const effTracN = this.wheelSlip ? adhesionLimitN * 0.86 : Math.min(rawTrac, adhesionLimitN);
     this.tractiveEffortN = effTracN * inputs.reverser;
 
-    // 5. Braking force (blended EDB regenerative brake + pneumatic friction brake)
+    // 5. Braking force (blended EDB / hydrodynamic retarder + pneumatic friction brake)
     let brakeMagN = 0;
     if (emergency) {
       brakeMagN = sp.emergencyBrakeN * (0.45 + 0.55 * Math.min(1, this.brakeCylBar / 3.5));
     } else if (holdingBrake) {
       brakeMagN = sp.maxPneumaticBrakeN * 0.45;
     } else if (cmdBrake > 0.005) {
-      // EDB provides smooth instant braking above 5 km/h when pantograph is up
       const edbFade = linePowered ? Math.min(1, absV / 2.2) : 0;
       const edbN = sp.maxEdbForceN * cmdBrake * edbFade;
       const pneuBlend = Math.max(0, cmdBrake - (linePowered ? 0.35 * edbFade : 0)) / (linePowered ? 0.65 : 1.0);
@@ -436,7 +448,10 @@ export class TrainPhysics {
     const speedKmh = Math.abs(this.speedMps) * 3.6;
     const maxLineSpeedKmh = Math.min(this.spec.maxSpeedKmh, smp.maxSpeedKmh);
     const gradePermille = smp.grade * this.serviceDir * 1000;
-    const lineVoltageKv = this.spline.route.electrified !== 'none' && this.pantographFrac > 0.92 ? this.spec.lineVoltageKv : 0;
+    const isDiesel = this.spec.propulsion === 'diesel';
+    const catenaryHere = this.spline.isElectrifiedAt(this.s);
+    const linePowered = isDiesel || (catenaryHere && this.pantographFrac > 0.92);
+    const lineVoltageKv = !isDiesel && catenaryHere && this.pantographFrac > 0.92 ? this.spec.lineVoltageKv : 0;
 
     let effortFrac = 0;
     if (this.tractiveEffortN !== 0) {
@@ -459,6 +474,9 @@ export class TrainPhysics {
       brakePipeBar: this.brakePipeBar,
       brakeCylBar: this.brakeCylBar,
       lineVoltageKv,
+      propulsion: this.spec.propulsion,
+      engineRpm: isDiesel ? this.engineRpm : 0,
+      linePowered,
       wheelSlip: this.wheelSlip,
       doorOpenFrac: this.doorOpenFrac,
       pantographFrac: this.pantographFrac,

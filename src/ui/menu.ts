@@ -51,16 +51,18 @@ export function buildTopBar(
   setMobileActive: (on: boolean) => void;
   setAudioActive: (on: boolean) => void;
   setCameraLabel: (mode: CameraMode) => void;
+  setTrainValue: (trainId: string) => void;
+  setServiceValue: (serviceId: string) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   container.innerHTML = `
     <div class="bar-group">
-      <span class="brand" title="Český 3D vlakový simulátor — Trať 171 Praha hl.n. – Beroun">CZ RAIL</span>
-      <label class="bar-field" title="Elektrická jednotka">
+      <span class="brand" title="Český 3D vlakový simulátor — Tratě 171 & 122 (Praha–Beroun / Praha–Řepy)">CZ RAIL</span>
+      <label class="bar-field" title="Železniční jednotka (RegioPanter / RegioFox)">
         ${ICO_TRAIN}
         <select id="sel-train"></select>
       </label>
-      <label class="bar-field" title="Jízdní řád / linka">
+      <label class="bar-field" title="Trať a jízdní řád">
         ${ICO_ROUTE}
         <select id="sel-service"></select>
       </label>
@@ -92,7 +94,7 @@ export function buildTopBar(
   helpModal.innerHTML = `
     <div class="help-card">
       <div class="help-header">
-        <strong>Ovládání — Škoda RegioPanter</strong>
+        <strong>Ovládání — RegioPanter & RegioFox</strong>
         <button id="btn-help-close" class="bar-btn icon-btn" title="Zavřít [Esc]">${ICO_CLOSE}</button>
       </div>
       <div class="help-grid">
@@ -196,11 +198,19 @@ export function buildTopBar(
   });
 
   const selService = container.querySelector('#sel-service') as HTMLSelectElement;
+  const groupMap = new Map<string, HTMLOptGroupElement>();
   for (const s of services) {
+    let grp = groupMap.get(s.routeLabel);
+    if (!grp) {
+      grp = document.createElement('optgroup');
+      grp.label = s.routeLabel;
+      groupMap.set(s.routeLabel, grp);
+      selService.appendChild(grp);
+    }
     const opt = document.createElement('option');
     opt.value = s.id;
     opt.textContent = s.label;
-    selService.appendChild(opt);
+    grp.appendChild(opt);
   }
   selService.addEventListener('change', () => {
     selService.blur();
@@ -346,6 +356,12 @@ export function buildTopBar(
     },
     setCameraLabel(mode: CameraMode) {
       btnCamTxt.textContent = mode === 'cab' ? 'Kabina' : mode === 'orbit' ? 'Venkovní' : 'Trať';
+    },
+    setTrainValue(trainId: string) {
+      selTrain.value = trainId;
+    },
+    setServiceValue(serviceId: string) {
+      selService.value = serviceId;
     },
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const preset = WEATHER_PRESETS[state.level] ?? WEATHER_PRESETS[0];

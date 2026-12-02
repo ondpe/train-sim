@@ -4,6 +4,8 @@
   "shortName": "ČD 640",
   "manufacturer": "Škoda Transportation",
   "description": "Třívozová elektrická nízkopodlažní jednotka 7Ev (2 040 kW, 160 km/h, 79,4 m) v nátěru ČD Najbrt.",
+  "propulsion": "electric",
+  "noseStyle": "panter",
   "totalLengthM": 79.4,
   "massKg": 156000,
   "drivenMassFraction": 0.58,

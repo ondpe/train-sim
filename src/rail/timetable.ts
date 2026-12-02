@@ -4,6 +4,8 @@ export type SignalAspect = 'green' | 'yellow' | 'red';
 
 export interface ServicePreset {
   id: string;
+  routeId: string;
+  routeLabel: string;
   code: string;
   label: string;
   dir: 1 | -1;
@@ -14,8 +16,10 @@ export interface ServicePreset {
   startHour: number;
   /** Average dwell time in seconds at intermediate stations */
   dwellSec: number;
-  /** Scale factor on S7 base running times (1.0 for Os, 0.72 for R16 express) */
+  /** Scale factor on base running times (1.0 for Os, 0.72 for R16 express) */
   speedFactor: number;
+  /** Optional recommended train ID (e.g. diesel RegioFox 847 on non-electrified Line 122) */
+  recommendedTrainId?: string;
 }
 
 export interface ScheduledStop {
@@ -69,59 +73,124 @@ export function formatClockHM(totalSec: number): string {
   return `${hh}:${mm}`;
 }
 
-export function buildServicePresets(route: RouteData): ServicePreset[] {
-  const allIds = route.stations.map((s) => s.id);
-  const revIds = [...allIds].reverse();
-  const karlstejnIdx = allIds.indexOf('karlstejn');
+export function buildServicePresets(routes: RouteData[]): ServicePreset[] {
+  const presets: ServicePreset[] = [];
 
-  const presets: ServicePreset[] = [
-    {
-      id: 's7_beroun',
-      code: 'Os S7',
-      label: 'Os S7 • Praha hl.n. → Beroun (všechny zast.)',
-      dir: 1,
-      trackIndex: 0,
-      stopIds: allIds,
-      startHour: 8.0,
-      dwellSec: 35,
-      speedFactor: 1.0,
-    },
-    {
-      id: 's7_praha',
-      code: 'Os S7',
-      label: 'Os S7 • Beroun → Praha hl.n. (všechny zast.)',
-      dir: -1,
-      trackIndex: 1,
-      stopIds: revIds,
-      startHour: 9.0,
-      dwellSec: 35,
-      speedFactor: 1.0,
-    },
-    {
-      id: 'r16_beroun',
-      code: 'R16',
-      label: 'R16 • Praha hl.n. → Beroun (rychlík)',
-      dir: 1,
-      trackIndex: 0,
-      stopIds: ['praha_hln', 'praha_smichov', 'beroun'].filter((id) => allIds.includes(id)),
-      startHour: 10.5,
-      dwellSec: 45,
-      speedFactor: 0.72,
-    },
-  ];
+  for (const route of routes) {
+    const allIds = route.stations.map((s) => s.id);
+    const revIds = [...allIds].reverse();
 
-  if (karlstejnIdx !== -1 && karlstejnIdx < allIds.length - 1) {
-    presets.push({
-      id: 's7_karlstejn',
-      code: 'Os S7',
-      label: 'Os S7 • Karlštejn → Beroun (údolí Berounky)',
-      dir: 1,
-      trackIndex: 0,
-      stopIds: allIds.slice(karlstejnIdx),
-      startHour: 16.5,
-      dwellSec: 30,
-      speedFactor: 1.0,
-    });
+    if (route.id === 'praha-repy') {
+      const smichovIdx = allIds.indexOf('praha_smichov');
+      const rLabel = 'Trať 122: Praha hl.n. – Smíchov – Praha-Řepy (Semmering)';
+      presets.push(
+        {
+          id: 's65_repy',
+          routeId: route.id,
+          routeLabel: rLabel,
+          code: 'Os S65',
+          label: 'Os S65 • Praha hl.n. → Praha-Řepy (Semmering)',
+          dir: 1,
+          trackIndex: 0,
+          stopIds: allIds,
+          startHour: 8.5,
+          dwellSec: 30,
+          speedFactor: 1.0,
+          recommendedTrainId: 'regiofox_847',
+        },
+        {
+          id: 's65_praha',
+          routeId: route.id,
+          routeLabel: rLabel,
+          code: 'Os S65',
+          label: 'Os S65 • Praha-Řepy → Praha hl.n. (Semmering)',
+          dir: -1,
+          trackIndex: 0,
+          stopIds: revIds,
+          startHour: 9.5,
+          dwellSec: 30,
+          speedFactor: 1.0,
+          recommendedTrainId: 'regiofox_847',
+        },
+      );
+      if (smichovIdx !== -1 && smichovIdx < allIds.length - 1) {
+        presets.push({
+          id: 's65_smichov_repy',
+          routeId: route.id,
+          routeLabel: rLabel,
+          code: 'Os S65',
+          label: 'Os S65 • Praha-Smíchov → Praha-Řepy (viadukty)',
+          dir: 1,
+          trackIndex: 0,
+          stopIds: allIds.slice(smichovIdx),
+          startHour: 15.0,
+          dwellSec: 30,
+          speedFactor: 1.0,
+          recommendedTrainId: 'regiofox_847',
+        });
+      }
+      continue;
+    }
+
+    const rLabel = 'Trať 171: Praha hl.n. – Beroun (Linka S7 / R16)';
+    const karlstejnIdx = allIds.indexOf('karlstejn');
+    presets.push(
+      {
+        id: 's7_beroun',
+        routeId: route.id,
+        routeLabel: rLabel,
+        code: 'Os S7',
+        label: 'Os S7 • Praha hl.n. → Beroun (všechny zast.)',
+        dir: 1,
+        trackIndex: 0,
+        stopIds: allIds,
+        startHour: 8.0,
+        dwellSec: 35,
+        speedFactor: 1.0,
+      },
+      {
+        id: 's7_praha',
+        routeId: route.id,
+        routeLabel: rLabel,
+        code: 'Os S7',
+        label: 'Os S7 • Beroun → Praha hl.n. (všechny zast.)',
+        dir: -1,
+        trackIndex: 1,
+        stopIds: revIds,
+        startHour: 9.0,
+        dwellSec: 35,
+        speedFactor: 1.0,
+      },
+      {
+        id: 'r16_beroun',
+        routeId: route.id,
+        routeLabel: rLabel,
+        code: 'R16',
+        label: 'R16 • Praha hl.n. → Beroun (rychlík)',
+        dir: 1,
+        trackIndex: 0,
+        stopIds: ['praha_hln', 'praha_smichov', 'beroun'].filter((id) => allIds.includes(id)),
+        startHour: 10.5,
+        dwellSec: 45,
+        speedFactor: 0.72,
+      },
+    );
+
+    if (karlstejnIdx !== -1 && karlstejnIdx < allIds.length - 1) {
+      presets.push({
+        id: 's7_karlstejn',
+        routeId: route.id,
+        routeLabel: rLabel,
+        code: 'Os S7',
+        label: 'Os S7 • Karlštejn → Beroun (údolí Berounky)',
+        dir: 1,
+        trackIndex: 0,
+        stopIds: allIds.slice(karlstejnIdx),
+        startHour: 16.5,
+        dwellSec: 30,
+        speedFactor: 1.0,
+      });
+    }
   }
 
   return presets;
@@ -134,7 +203,7 @@ export function buildServicePresets(route: RouteData): ServicePreset[] {
  * and clear to GREEN (Volno) once the departure signal clears.
  */
 export class TimetableService {
-  readonly route: RouteData;
+  route: RouteData;
   service!: ServicePreset;
   stops: ScheduledStop[] = [];
   /** Current simulation clock in seconds since midnight */
@@ -150,6 +219,13 @@ export class TimetableService {
     this.route = route;
     for (const st of route.stations) this.stationById.set(st.id, st);
     this.startService(initialService);
+  }
+
+  setRoute(route: RouteData): void {
+    this.route = route;
+    this.stationById.clear();
+    this.signalAspects.clear();
+    for (const st of route.stations) this.stationById.set(st.id, st);
   }
 
   startService(service: ServicePreset, startStationId?: string): { startS: number; dir: 1 | -1; trackIndex: 0 | 1 } {
