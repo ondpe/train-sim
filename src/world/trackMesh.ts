@@ -1587,27 +1587,115 @@ export function buildDetailedYardTracksWorld(yardData: DetailedYardData): TrackW
     });
   }
 
-  // Instanced Czech switch stands (přestavník + bílo-černé výhybkové těleso) at all real OSM switches
+  // Complete instanced 3D Czech turnout elements at every real track merge / switch:
+  // long switch timbers, switch blades (jazyky), steel frog (srdcovka), guard rails (přídržnice),
+  // throw rod (táhlo), switch motor/stand (přestavník), and black-white switch lantern (výhybkové těleso)
   if (yardData.switches.length > 0) {
     const nSw = yardData.switches.length;
+    const timberMat = new THREE.MeshLambertMaterial({ color: '#4c4033', flatShading: true });
+    const frogSteelMat = new THREE.MeshPhongMaterial({
+      color: '#cfd8e3',
+      specular: new THREE.Color('#ffffff'),
+      shininess: 75,
+      flatShading: true,
+    });
     const standMat = new THREE.MeshLambertMaterial({ color: '#3b424c', flatShading: true });
     const whiteMat = new THREE.MeshLambertMaterial({ color: '#f1f5f9', flatShading: true });
     const blackMat = new THREE.MeshLambertMaterial({ color: '#111827', flatShading: true });
+
+    const TIMBERS_PER_SW = 7;
+    const timberMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.145, 0.26), timberMat, nSw * TIMBERS_PER_SW);
+    const bladeMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 0.15, 5.2), frogSteelMat, nSw * 2);
+    const frogMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.32, 0.16, 2.2), frogSteelMat, nSw);
+    const guardMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.075, 0.155, 3.2), frogSteelMat, nSw * 2);
+    const rodMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(2.6, 0.05, 0.08), standMat, nSw);
 
     const boxMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.62, 0.24, 0.42), standMat, nSw);
     const postMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.04, 0.95, 5), standMat, nSw);
     const lanternMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), whiteMat, nSw);
     const capMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.36, 0.1, 0.36), blackMat, nSw);
 
+    let tIdx = 0;
+    let bIdx = 0;
+    let gIdx = 0;
+
     for (let i = 0; i < nSw; i++) {
       const sw = yardData.switches[i];
-      const rx = -sw.tz;
-      const rz = sw.tx;
-      const off = sw.s * 2.1;
+      const tx = sw.tx;
+      const tz = sw.tz;
+      const rx = -tz;
+      const rz = tx;
+      const side = sw.s;
+      const yaw = Math.atan2(tx, tz);
+
+      // 1. 7 graduated long wooden switch timbers spanning the turnout throat (-2.5 m .. +10.5 m)
+      for (let k = 0; k < TIMBERS_PER_SW; k++) {
+        const frac = k / (TIMBERS_PER_SW - 1);
+        const along = -2.0 + frac * 12.0;
+        const width = 2.65 + frac * 1.45;
+        const latShift = side * frac * 0.65;
+        dummy.position.set(
+          sw.x + tx * along + rx * latShift,
+          sw.y - 0.135,
+          sw.z + tz * along + rz * latShift,
+        );
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(width, 1, 1);
+        dummy.updateMatrix();
+        timberMesh.setMatrixAt(tIdx++, dummy.matrix);
+      }
+
+      // 2. Twin tapered switch blades (jazyky výhybky) angled slightly toward diverging branch
+      const bladeAngle = yaw + side * 0.075;
+      for (const bSign of [-1, 1]) {
+        const latB = bSign * (RAIL_HALF_GAUGE - 0.1) + side * 0.18;
+        dummy.position.set(
+          sw.x + tx * 2.2 + rx * latB,
+          sw.y - 0.06,
+          sw.z + tz * 2.2 + rz * latB,
+        );
+        dummy.rotation.set(0, bladeAngle, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        bladeMesh.setMatrixAt(bIdx++, dummy.matrix);
+      }
+
+      // 3. Steel frog (srdcovka) at the crossing point (+7.8 m along the turnout)
+      dummy.position.set(
+        sw.x + tx * 7.8 + rx * (side * RAIL_HALF_GAUGE * 0.96),
+        sw.y - 0.06,
+        sw.z + tz * 7.8 + rz * (side * RAIL_HALF_GAUGE * 0.96),
+      );
+      dummy.rotation.set(0, yaw + side * 0.04, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      frogMesh.setMatrixAt(i, dummy.matrix);
+
+      // 4. Twin guard rails (přídržnice) opposite the frog inside the gauge
+      for (const gSide of [-1, 1]) {
+        const latG = gSide * (RAIL_HALF_GAUGE - 0.11);
+        dummy.position.set(
+          sw.x + tx * 7.8 + rx * latG,
+          sw.y - 0.055,
+          sw.z + tz * 7.8 + rz * latG,
+        );
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        guardMesh.setMatrixAt(gIdx++, dummy.matrix);
+      }
+
+      // 5. Throw rod (přestavné táhlo) connecting switch motor to blades
+      dummy.position.set(sw.x + rx * (side * 1.0), sw.y - 0.11, sw.z + rz * (side * 1.0));
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      rodMesh.setMatrixAt(i, dummy.matrix);
+
+      // 6. Switch stand (přestavník) + black-white Czech turnout lantern (výhybkové těleso)
+      const off = side * 2.15;
       const sx = sw.x + rx * off;
       const sz = sw.z + rz * off;
-      const yaw = Math.atan2(sw.tx, sw.tz);
-
       dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
 
@@ -1628,11 +1716,11 @@ export function buildDetailedYardTracksWorld(yardData: DetailedYardData): TrackW
       capMesh.setMatrixAt(i, dummy.matrix);
     }
 
-    boxMesh.instanceMatrix.needsUpdate = true;
-    postMesh.instanceMatrix.needsUpdate = true;
-    lanternMesh.instanceMatrix.needsUpdate = true;
-    capMesh.instanceMatrix.needsUpdate = true;
-    group.add(boxMesh, postMesh, lanternMesh, capMesh);
+    for (const m of [timberMesh, bladeMesh, frogMesh, guardMesh, rodMesh, boxMesh, postMesh, lanternMesh, capMesh]) {
+      m.instanceMatrix.needsUpdate = true;
+      m.frustumCulled = false;
+      group.add(m);
+    }
   }
 
   return {

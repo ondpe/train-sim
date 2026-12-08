@@ -64,15 +64,45 @@ function buildRefIndex(refPts, halfSp, stations) {
   });
 
   // Precompute wide station yard flat zones [sMin, sMax, maxFlatDistM]
+  // AND exact platform clearance envelopes [s0, s1, latMin, latMax] matching stationMesh.ts
   const yardZones = [];
+  const platformBoxes = [];
+  const platInner = halfSp + 1.58;
+  const platOuter = platInner + 3.8;
+
   for (const st of stations) {
+    const halfLen = (st.platformLenM || 180) * 0.5;
+    const ps0 = Math.max(0, st.s - halfLen - 2.5);
+    const ps1 = st.s + halfLen + 2.5;
+
     if (st.id === 'praha_hln') {
       yardZones.push([0, 480, 128]);
-    } else if (st.tier === 'major') {
-      yardZones.push([st.s - 420, st.s + 420, 95]);
-    } else if (st.tier === 'station') {
-      yardZones.push([st.s - 260, st.s + 260, 55]);
+      // Entire 6-track Praha hl.n. hall + 4 platforms [-20.5 .. +20.5] is explicitly modelled by buildPrahaHlnYard
+      platformBoxes.push([0, 315, -20.5, 20.5]);
+    } else {
+      if (st.tier === 'major') yardZones.push([st.s - 420, st.s + 420, 95]);
+      else if (st.tier === 'station') yardZones.push([st.s - 260, st.s + 260, 55]);
+
+      const sides = halfSp === 0 && st.tier === 'halt' ? [1] : [-1, 1];
+      for (const side of sides) {
+        const l0 = side === -1 ? -platOuter - 1.1 : platInner - 0.9;
+        const l1 = side === -1 ? -platInner + 0.9 : platOuter + 1.1;
+        platformBoxes.push([ps0, ps1, l0, l1]);
+      }
+      // Also keep station building footprint clear on major/regional stations
+      if (st.tier === 'major' || st.tier === 'station') {
+        const bHalf = st.tier === 'major' ? 28 : 16;
+        platformBoxes.push([st.s - bHalf, st.s + bHalf, platOuter, platOuter + 16]);
+      }
     }
+  }
+
+  function hitsPlatform(s, lat) {
+    for (let i = 0; i < platformBoxes.length; i++) {
+      const [s0, s1, l0, l1] = platformBoxes[i];
+      if (s >= s0 && s <= s1 && lat >= l0 && lat <= l1) return true;
+    }
+    return false;
   }
 
   function query(x, z) {
@@ -109,6 +139,7 @@ function buildRefIndex(refPts, halfSp, stations) {
           rz: sg.rz,
           st,
           halfSp,
+          inPlatform: hitsPlatform(s, lat),
         };
       }
     }
@@ -243,6 +274,12 @@ export function buildDetailedYardNetwork({
       const qm = queryNearest(mx, mz);
       if (!qm || qm.dist > CORRIDOR_MAX_DIST_M) continue;
 
+      // Never allow any yard/branch track to pass through a station platform or station building!
+      if (qm.inPlatform) continue;
+      const q0 = queryNearest(x0, z0);
+      const q1 = queryNearest(x1, z1);
+      if ((q0 && q0.inPlatform) || (q1 && q1.inPlatform)) continue;
+
       // Skip anything overlapping underground tunnel sections or right inside tunnel portals
       if (qm.st === 't' && qm.dist < 28) continue;
       if (nearTunnelPortal(mx, mz, 22) && qm.dist < 14) continue;
@@ -336,7 +373,7 @@ export function buildDetailedYardNetwork({
       const [px, pz] = chain.pts[idx];
       const [nx, nz] = chain.pts[nbIdx];
       const q = queryNearest(px, pz);
-      if (!q || q.st === 't') continue;
+      if (!q || q.st === 't' || q.inPlatform) continue;
 
       const snapTol = q.ref === 'trunk' ? 5.6 : 4.2;
       if (Math.abs(q.lat) <= snapTol) {
@@ -347,13 +384,20 @@ export function buildDetailedYardNetwork({
         const dSeg = Math.hypot(nx - px, nz - pz);
         if (dSeg > 0.5) {
           chain.pts[idx] = [sx, sz];
-          const outLat = (nx - q.qx) * q.rx + (nz - q.qz) * q.rz - targetLat;
+          // Orient turnout (tx, tz) strictly in the diverging direction (from blades toward frog)
+          const alongDot = (nx - sx) * q.tx + (nz - sz) * q.tz;
+          const signDir = alongDot >= 0 ? 1 : -1;
+          const swTx = q.tx * signDir;
+          const swTz = q.tz * signDir;
+          const swRx = -swTz;
+          const swRz = swTx;
+          const outLat = (nx - sx) * swRx + (nz - sz) * swRz;
           rawSwitches.push({
             x: sx,
             y: q.y,
             z: sz,
-            tx: q.tx,
-            tz: q.tz,
+            tx: swTx,
+            tz: swTz,
             s: outLat >= 0 ? 1 : -1,
           });
         }
@@ -366,9 +410,9 @@ export function buildDetailedYardNetwork({
     const nd = nodes[nid];
     if (nd.adj.length < 3) continue;
     const q = queryNearest(nd.x, nd.z);
-    if (!q || q.dist > CORRIDOR_MAX_DIST_M - 5 || q.st === 't') continue;
+    if (!q || q.dist > CORRIDOR_MAX_DIST_M - 5 || q.st === 't' || q.inPlatform) continue;
 
-    // Pick principal direction from the two most-collinear incident edges
+    // Pick principal through-axis from the two most-collinear incident edges
     const dirs = nd.adj.map((a) => {
       const nb = nodes[a.to];
       const dx = nb.x - nd.x;
@@ -376,35 +420,42 @@ export function buildDetailedYardNetwork({
       const l = Math.hypot(dx, dz) || 1;
       return { dx: dx / l, dz: dz / l };
     });
-    let bestTx = q.tx, bestTz = q.tz, bestDot = 1;
+    let pairA = 0, pairB = 1, bestDot = 1;
     for (let i = 0; i < dirs.length; i++) {
       for (let j = i + 1; j < dirs.length; j++) {
         const d = dirs[i].dx * dirs[j].dx + dirs[i].dz * dirs[j].dz;
         if (d < bestDot) {
           bestDot = d;
-          bestTx = dirs[i].dx;
-          bestTz = dirs[i].dz;
+          pairA = i;
+          pairB = j;
         }
       }
     }
-    const rx = -bestTz, rz = bestTx;
-    // Find diverging branch side
-    let divSide = 1;
-    let maxLat = 0;
-    for (const d of dirs) {
-      const lat = d.dx * rx + d.dz * rz;
-      if (Math.abs(lat) > maxLat) {
-        maxLat = Math.abs(lat);
-        divSide = lat >= 0 ? 1 : -1;
+    let bestTx = dirs[pairA].dx;
+    let bestTz = dirs[pairA].dz;
+
+    // Find the diverging branch edge (not pairA/pairB) and ensure (bestTx, bestTz) points INTO the fork
+    let divDir = dirs[0];
+    for (let i = 0; i < dirs.length; i++) {
+      if (i !== pairA && i !== pairB) {
+        divDir = dirs[i];
+        break;
       }
     }
+    if (divDir.dx * bestTx + divDir.dz * bestTz < 0) {
+      bestTx = -bestTx;
+      bestTz = -bestTz;
+    }
+
+    const rx = -bestTz, rz = bestTx;
+    const lat = divDir.dx * rx + divDir.dz * rz;
     rawSwitches.push({
       x: nd.x,
       y: q.y, // refined below
       z: nd.z,
       tx: bestTx,
       tz: bestTz,
-      s: divSide,
+      s: lat >= 0 ? 1 : -1,
     });
   }
 

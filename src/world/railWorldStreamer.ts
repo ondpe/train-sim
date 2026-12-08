@@ -416,6 +416,7 @@ export class RailWorldStreamer {
     const uvs = new Float32Array(totalVerts * 2);
     const heights = new Float32Array(mainVerts);
     const portalFlags = new Uint8Array(mainVerts);
+    const corrFlags = new Uint8Array(mainVerts);
 
     const lon0 = (tx / TILE_N) * 360 - 180;
     const lon1 = ((tx + 1) / TILE_N) * 360 - 180;
@@ -439,10 +440,12 @@ export class RailWorldStreamer {
         const idx = iz * cols + ix;
         let h = this.terrain.sampleTileDem(tx, ty, u, v, wx, wz);
 
-        // Depress gently beneath the high-resolution conforming rail corridor so 56 m triangles never bleed through
+        // Mark & depress vertices inside the high-resolution conforming rail corridor so 60 m z=12 triangles
+        // never bridge across deep railway cuttings (e.g. Řepy / Stodůlky / Cibulka) or tunnel portals.
         if (this.terrain.isCorridorPoint(wx, wz)) {
+          corrFlags[idx] = 1;
           const corrH = this.terrain.sampleRawHeight(wx, wz);
-          h = Math.min(h - 0.55, corrH - 0.85);
+          h = Math.min(h - 1.5, corrH - 2.4);
           for (let s = 0; s < this.splines.length; s++) {
             if (this.splines[s].isNearTunnelPortal(wx, wz, 55)) {
               portalFlags[idx] = 1;
@@ -504,6 +507,17 @@ export class RailWorldStreamer {
       setSkirtVert(rightSkirt + i, i * cols + N);
     }
 
+    const triInCorridor = (i0: number, i1: number, i2: number): boolean => {
+      if (portalFlags[i0] || portalFlags[i1] || portalFlags[i2]) return true;
+      if (corrFlags[i0] && corrFlags[i1] && corrFlags[i2]) return true;
+      if (corrFlags[i0] || corrFlags[i1] || corrFlags[i2]) {
+        const cx = (positions[i0 * 3] + positions[i1 * 3] + positions[i2 * 3]) / 3;
+        const cz = (positions[i0 * 3 + 2] + positions[i1 * 3 + 2] + positions[i2 * 3 + 2]) / 3;
+        if (this.terrain.isCorridorPoint(cx, cz)) return true;
+      }
+      return false;
+    };
+
     const indices: number[] = [];
     for (let iz = 0; iz < N; iz++) {
       for (let ix = 0; ix < N; ix++) {
@@ -511,10 +525,10 @@ export class RailWorldStreamer {
         const b = a + 1;
         const c = (iz + 1) * cols + ix;
         const d = c + 1;
-        if (!(portalFlags[a] || portalFlags[c] || portalFlags[b])) {
+        if (!triInCorridor(a, c, b)) {
           indices.push(a, c, b);
         }
-        if (!(portalFlags[b] || portalFlags[c] || portalFlags[d])) {
+        if (!triInCorridor(b, c, d)) {
           indices.push(b, c, d);
         }
       }
