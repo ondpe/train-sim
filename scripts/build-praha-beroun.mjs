@@ -1894,7 +1894,7 @@ async function main() {
   await fs.writeFile(path.join(OUT_DIR, 'route-repy.json'), JSON.stringify({ ...repyRoute, branch: branchRender }));
   await fs.writeFile(
     path.join(OUT_DIR, 'yard-tracks.json'),
-    JSON.stringify({ tracks: yardNet.tracks, switches: yardNet.switches }),
+    JSON.stringify({ tracks: yardNet.tracks, switches: yardNet.switches, platforms: yardNet.platforms }),
   );
   await fs.writeFile(path.join(OUT_DIR, 'infra.json'), JSON.stringify({ water, waterways, roads: cleanRoads }));
   await fs.writeFile(path.join(OUT_DIR, 'cover.json'), JSON.stringify({ forest, urban }));

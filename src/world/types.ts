@@ -146,8 +146,19 @@ export interface DetailedYardSwitch {
   s: -1 | 1;
 }
 
+export interface DetailedYardPlatform {
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  len: number;
+  w: number;
+}
+
 export interface DetailedYardData {
   tracks: DetailedYardTrack[];
   switches: DetailedYardSwitch[];
+  platforms?: DetailedYardPlatform[];
 }
 

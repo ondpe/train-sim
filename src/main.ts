@@ -21,7 +21,7 @@ import {
   type SceneryWorldHandle,
   type SignalsWorldHandle,
 } from './world/sceneryMesh';
-import { buildStationsWorld, type StationWorldHandle } from './world/stationMesh';
+import { buildStationsWorld, buildYardPlatformsWorld, type StationWorldHandle } from './world/stationMesh';
 import {
   AdaptiveBuildingsManager,
   buildBaseTerrainWorld,
@@ -174,6 +174,9 @@ async function bootstrap(): Promise<void> {
     const detailedYards = buildDetailedYardTracksWorld(yardData);
     scene.add(detailedYards.group);
     trackWorlds.push(detailedYards);
+    const yardPlatforms = buildYardPlatformsWorld(yardData);
+    scene.add(yardPlatforms.group);
+    stationWorlds.push(yardPlatforms);
   }
   catenaryWorlds.push(trunkCatenary);
   stationWorlds.push(trunkStations);

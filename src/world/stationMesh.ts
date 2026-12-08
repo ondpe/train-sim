@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../rail/trackSpline';
-import type { StationData } from './types';
+import type { DetailedYardData, StationData } from './types';
 
 export interface StationWorldHandle {
   group: THREE.Group;
@@ -354,3 +354,101 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
     },
   };
 }
+
+/**
+ * Renders additional island platforms heuristically placed in clear gaps between
+ * parallel real-OSM station track curves (e.g. Praha hl.n. eastern platforms, Beroun, Radotín).
+ */
+export function buildYardPlatformsWorld(yardData: DetailedYardData): StationWorldHandle {
+  const group = new THREE.Group();
+  const platforms = yardData.platforms ?? [];
+  const lampHeadMat = new THREE.MeshBasicMaterial({ color: '#cbd5e1' });
+
+  if (platforms.length === 0) {
+    return {
+      group,
+      setNightMode(isNight: boolean) {
+        lampHeadMat.color.set(isNight ? '#ffea9c' : '#cbd5e1');
+      },
+    };
+  }
+
+  const concreteMat = new THREE.MeshLambertMaterial({ color: '#b4b9bf', flatShading: true });
+  const yellowMat = new THREE.MeshLambertMaterial({ color: '#f2c52b', flatShading: true });
+  const steelMat = new THREE.MeshLambertMaterial({ color: '#47525e', flatShading: true });
+  const canopyRoofMat = new THREE.MeshLambertMaterial({ color: '#5c7c99', flatShading: true });
+  const signBlueMat = new THREE.MeshLambertMaterial({ color: '#004b93', flatShading: true });
+  const signWhiteMat = new THREE.MeshLambertMaterial({ color: '#f1f5f9', flatShading: true });
+
+  const signCache = new Map<string, THREE.Material[]>();
+  const getSignMats = (name: string) => {
+    let mats = signCache.get(name);
+    if (!mats) {
+      mats = createStationSignMaterials(name, signBlueMat);
+      signCache.set(name, mats);
+    }
+    return mats;
+  };
+
+  for (const pl of platforms) {
+    const pg = new THREE.Group();
+    pg.position.set(pl.x, pl.y, pl.z);
+    pg.rotation.y = pl.yaw;
+
+    // Concrete platform slab (+0.56 m above rail, extending down to -2.2 m)
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(pl.w, 2.76, pl.len), concreteMat);
+    slab.position.set(0, -0.82, 0);
+    pg.add(slab);
+
+    // Yellow safety stripes along both edges
+    for (const edgeSign of [-1, 1]) {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.04, pl.len - 1.0), yellowMat);
+      stripe.position.set(edgeSign * (pl.w * 0.5 - 0.22), 0.57, 0);
+      pg.add(stripe);
+    }
+
+    // Platform canopy along central 55% of the island platform
+    const canLen = pl.len * 0.55;
+    const canW = Math.min(pl.w - 0.5, 4.4);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(canW, 0.2, canLen), canopyRoofMat);
+    roof.position.set(0, 4.05, 0);
+    pg.add(roof);
+    const nPosts = Math.max(3, Math.floor(canLen / 16));
+    for (let i = 0; i < nPosts; i++) {
+      const pz = -canLen * 0.45 + (i / Math.max(1, nPosts - 1)) * canLen * 0.9;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.55, 0.22), steelMat);
+      post.position.set(0, 2.28, pz);
+      pg.add(post);
+    }
+
+    // Platform lamps & readable Czech SŽ station nameboards
+    const halfLen = pl.len * 0.5;
+    const nLamps = Math.max(4, Math.floor(pl.len / 34));
+    for (let i = 0; i < nLamps; i++) {
+      const lz = -halfLen + 14 + (i / Math.max(1, nLamps - 1)) * (pl.len - 28);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 5.1, 6), steelMat);
+      pole.position.set(0, 3.05, lz);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.15, 0.26), lampHeadMat);
+      head.position.set(0, 5.55, lz);
+      pg.add(pole, head);
+    }
+    const signMats = getSignMats(pl.name);
+    for (const lz of [-halfLen * 0.48, 0, halfLen * 0.48]) {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.72, 2.8), signWhiteMat);
+      frame.position.set(0, 2.85, lz);
+      const face = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.62, 2.7), signMats);
+      face.position.set(0, 2.85, lz);
+      pg.add(frame, face);
+    }
+
+    group.add(pg);
+  }
+
+  return {
+    group,
+    setNightMode(isNight: boolean) {
+      lampHeadMat.color.set(isNight ? '#ffea9c' : '#cbd5e1');
+    },
+  };
+}
+

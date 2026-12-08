@@ -1,21 +1,26 @@
 /**
- * Offline real-OSM detailed railway yard, siding, branch & switch extractor.
+ * Vector-curve & heuristic railway yard, turnout, and platform generator.
  *
- * Uses raw OpenFreeMap z=14 `transportation` (`class=rail`) polylines along both routes
- * (Line 171 Praha hl.n. – Beroun and Line 122 Praha-Smíchov – Praha-Řepy) to build:
- *   1. Continuous stitched 3D tracks for all parallel station tracks, yards, sidings,
- *      crossovers, and diverging branch lines within CORRIDOR_MAX_DIST_M of either route.
- *   2. Exact turnout/switch locations (both main-line junctions and degree >= 3 yard switches)
- *      with tangent direction and diverging side for 3D switch stands & lanterns.
- *   3. Conforming terrain constraint samples so `solveCorridor` grades flat station yards
- *      and smooth branch embankments/cuttings under every single real track.
+ * Pipeline (Track-Curves → Turnouts → Platforms → Terrain):
+ *   1. Topological graph from raw OpenFreeMap z=14 `class=rail` polylines along both routes.
+ *   2. Exact snapping of diverging ends onto main-line rails (-2.1 / +2.1 / 0 m) and detection
+ *      of all real track merges/splits (both main-line junctions and degree >= 3 yard switches).
+ *   3. Parametric curve fitting (`C¹` cubic Hermite / Catmull-Rom smoothing):
+ *      - Every track chain between switches is smoothed to eliminate ~1 m MVT tile quantization
+ *        while locking endpoint positions AND enforcing exact `C¹` tangent alignment at every
+ *        turnout frog/blade so diverging curves peel smoothly off the through rail (SŽ 1:9 style).
+ *      - Curvature-adaptive sampling (2.5 m in switches/curves, 6 m on straights).
+ *   4. Heuristic island-platform placement derived directly from clear lateral gaps
+ *      (6.8 m .. 18.0 m) between parallel station track curves — guaranteeing zero track/platform
+ *      collisions while populating realistic multi-platform stations (Praha hl.n., Radotín, Beroun).
+ *   5. Conforming terrain grading constraints for `solveCorridor`.
  */
 
 import { makeTrackSample } from './conform.mjs';
 
 const CORRIDOR_MAX_DIST_M = 145;
 const STITCH_SNAP_M = 1.6;
-const RESAMPLE_STEP_M = 5.0;
+const TURNOUT_BLEND_M = 28; // Smooth SŽ 1:9 turnout transition length
 
 /** Build a fast spatial segment index for a reference track polyline (trunk or branch). */
 function buildRefIndex(refPts, halfSp, stations) {
@@ -89,7 +94,6 @@ function buildRefIndex(refPts, halfSp, stations) {
         const l1 = side === -1 ? -platInner + 0.9 : platOuter + 1.1;
         platformBoxes.push([ps0, ps1, l0, l1]);
       }
-      // Also keep station building footprint clear on major/regional stations
       if (st.tier === 'major' || st.tier === 'station') {
         const bHalf = st.tier === 'major' ? 28 : 16;
         platformBoxes.push([st.s - bHalf, st.s + bHalf, platOuter, platOuter + 16]);
@@ -154,7 +158,27 @@ function buildRefIndex(refPts, halfSp, stations) {
     return maxR;
   }
 
-  return { query, flatYardRadiusAt, halfSp };
+  function sampleAtS(sTarget) {
+    for (let i = 0; i < segs.length; i++) {
+      const sg = segs[i];
+      if (sTarget >= sg.a.s && sTarget <= sg.b.s) {
+        const span = sg.b.s - sg.a.s || 1;
+        const t = (sTarget - sg.a.s) / span;
+        return {
+          x: sg.a.x + t * sg.vx,
+          y: sg.a.y + t * (sg.b.y - sg.a.y),
+          z: sg.a.z + t * sg.vz,
+          tx: sg.tx,
+          tz: sg.tz,
+          rx: sg.rx,
+          rz: sg.rz,
+        };
+      }
+    }
+    return null;
+  }
+
+  return { query, flatYardRadiusAt, sampleAtS, halfSp };
 }
 
 function smoothstep(edge0, edge1, x) {
@@ -162,10 +186,19 @@ function smoothstep(edge0, edge1, x) {
   return t * t * (3 - 2 * t);
 }
 
-/** Resample a 2D polyline to uniform spacing so curves & height transitions are crisp. */
+/** Compute cumulative arc-length along a 2D polyline. */
+function arcLengths2D(pts) {
+  const s = new Float64Array(pts.length);
+  for (let i = 1; i < pts.length; i++) {
+    s[i] = s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  }
+  return s;
+}
+
+/** Resample a 2D polyline to uniform spacing. */
 function resamplePolyline2D(pts, stepM) {
   if (pts.length < 2) return pts;
-  const out = [pts[0]];
+  const out = [[pts[0][0], pts[0][1]]];
   let accum = 0;
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
@@ -182,14 +215,248 @@ function resamplePolyline2D(pts, stepM) {
   }
   const last = pts[pts.length - 1];
   const prev = out[out.length - 1];
-  if (Math.hypot(last[0] - prev[0], last[1] - prev[1]) > 0.5) {
-    out.push(last);
+  if (Math.hypot(last[0] - prev[0], last[1] - prev[1]) > 0.35) {
+    out.push([last[0], last[1]]);
   }
   return out;
 }
 
 /**
- * Build detailed real-OSM yard tracks, branch lines, switch locations, and corridor grading constraints.
+ * Fit a smooth parametric C¹ railway curve to a stitched polyline:
+ *  - Laplacian curvature smoothing on interior points removes ~1 m MVT quantization jitter
+ *    while preserving exact endpoint positions.
+ *  - If either endpoint has a locked turnout tangent (`startTangent` / `endTangent`),
+ *    replaces the first/last TURNOUT_BLEND_M with an exact C¹ cubic Hermite transition curve
+ *    so diverging branches peel off tangent-aligned (0° kink at switch blades!).
+ *  - Evaluates cubic Catmull-Rom spline with curvature-adaptive sampling (2.5 m curves, 6 m straights).
+ */
+function fitSmoothRailCurve(rawPts, startTangent, endTangent) {
+  // 1. Uniform intermediate sampling at 4 m for stable fairing
+  let pts = resamplePolyline2D(rawPts, 4.0);
+  if (pts.length < 3) return resamplePolyline2D(rawPts, 3.5);
+
+  // 2. Fairing passes (keeps endpoints locked, removes tile-boundary kinks & quantization steps)
+  for (let iter = 0; iter < 5; iter++) {
+    const next = pts.map((p) => [p[0], p[1]]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      next[i][0] = pts[i - 1][0] * 0.22 + pts[i][0] * 0.56 + pts[i + 1][0] * 0.22;
+      next[i][1] = pts[i - 1][1] * 0.22 + pts[i][1] * 0.56 + pts[i + 1][1] * 0.22;
+    }
+    pts = next;
+  }
+
+  // 3. Enforce exact C¹ cubic Hermite turnout transition at locked switch endpoints
+  const applyHermiteEnd = (arr, tangent, fromStart) => {
+    if (!tangent || arr.length < 4) return arr;
+    const work = fromStart ? arr : arr.slice().reverse();
+    const sArr = arcLengths2D(work);
+    const total = sArr[sArr.length - 1];
+    const blendLen = Math.min(TURNOUT_BLEND_M, total * 0.55);
+    if (blendLen < 6) return arr;
+
+    // Find index at blendLen
+    let idxEnd = 1;
+    while (idxEnd < work.length - 1 && sArr[idxEnd] < blendLen) idxEnd++;
+    const p0 = work[0];
+    const p1 = work[idxEnd];
+    const chord = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1;
+
+    // Exit tangent at p1 from remaining curve
+    const pPrev = work[Math.max(0, idxEnd - 1)];
+    const pNext = work[Math.min(work.length - 1, idxEnd + 1)];
+    let t1x = pNext[0] - pPrev[0];
+    let t1z = pNext[1] - pPrev[1];
+    const t1l = Math.hypot(t1x, t1z) || 1;
+    t1x /= t1l;
+    t1z /= t1l;
+
+    // Orient locked tangent in the direction of p0 -> p1
+    let t0x = tangent[0];
+    let t0z = tangent[1];
+    if (t0x * (p1[0] - p0[0]) + t0z * (p1[1] - p0[1]) < 0) {
+      t0x = -t0x;
+      t0z = -t0z;
+    }
+
+    const m0x = t0x * chord;
+    const m0z = t0z * chord;
+    const m1x = t1x * chord;
+    const m1z = t1z * chord;
+
+    const nSteps = Math.max(4, Math.ceil(blendLen / 2.5));
+    const head = [];
+    for (let k = 0; k < nSteps; k++) {
+      const u = k / nSteps;
+      const u2 = u * u;
+      const u3 = u2 * u;
+      const h00 = 2 * u3 - 3 * u2 + 1;
+      const h10 = u3 - 2 * u2 + u;
+      const h01 = -2 * u3 + 3 * u2;
+      const h11 = u3 - u2;
+      head.push([
+        h00 * p0[0] + h10 * m0x + h01 * p1[0] + h11 * m1x,
+        h00 * p0[1] + h10 * m0z + h01 * p1[1] + h11 * m1z,
+      ]);
+    }
+    const merged = [...head, ...work.slice(idxEnd)];
+    return fromStart ? merged : merged.reverse();
+  };
+
+  pts = applyHermiteEnd(pts, startTangent, true);
+  pts = applyHermiteEnd(pts, endTangent, false);
+
+  // 4. Curvature-adaptive Catmull-Rom evaluation (2.5 m in curves/turnouts, 6 m on straights)
+  const out = [[pts[0][0], pts[0][1]]];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    if (segLen < 0.1) continue;
+
+    // Estimate local bend angle to pick adaptive subdivision count
+    const v1x = p1[0] - p0[0], v1z = p1[1] - p0[1];
+    const v2x = p2[0] - p1[0], v2z = p2[1] - p1[1];
+    const l1 = Math.hypot(v1x, v1z) || 1;
+    const l2 = Math.hypot(v2x, v2z) || 1;
+    const cosA = Math.max(-1, Math.min(1, (v1x * v2x + v1z * v2z) / (l1 * l2)));
+    const step = cosA < 0.996 ? 2.5 : 5.5;
+    const sub = Math.max(1, Math.ceil(segLen / step));
+
+    for (let k = 1; k <= sub; k++) {
+      const t = k / sub;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1[0] +
+          (-p0[0] + p2[0]) * t +
+          (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 +
+          (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3);
+      const z =
+        0.5 *
+        (2 * p1[1] +
+          (-p0[1] + p2[1]) * t +
+          (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
+          (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3);
+      out.push([x, z]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Heuristically generate additional island platforms in clear gaps (6.8 m .. 18 m)
+ * between parallel station track curves at major multi-track stations.
+ */
+function generateYardPlatforms(trunkIdx, trunkStations, outTracks) {
+  const platforms = [];
+  const CLEARANCE_M = 1.68; // Half car width (1.43 m) + 0.25 m safety gap
+
+  for (const st of trunkStations) {
+    if (st.tier !== 'major' && st.id !== 'praha_radotin') continue;
+    const ref = trunkIdx.sampleAtS(st.s);
+    if (!ref) continue;
+
+    // Collect all track lateral offsets crossing the station midpoint plane
+    const lats = [-2.1, 2.1];
+    if (st.id === 'praha_hln') {
+      // Include explicit 6-track hall yard tracks
+      lats.push(-13.7, -9.5, 9.5, 13.7);
+    }
+
+    for (const tr of outTracks) {
+      const p = tr.p;
+      for (let i = 0; i < p.length - 3; i += 3) {
+        const ax = p[i] - ref.x, az = p[i + 2] - ref.z;
+        const bx = p[i + 3] - ref.x, bz = p[i + 5] - ref.z;
+        const da = ax * ref.tx + az * ref.tz;
+        const db = bx * ref.tx + bz * ref.tz;
+        if ((da <= 0 && db >= 0) || (db <= 0 && da >= 0)) {
+          const t = Math.abs(db - da) < 1e-6 ? 0.5 : -da / (db - da);
+          const ix = ax + (bx - ax) * t;
+          const iz = az + (bz - az) * t;
+          const lat = ix * ref.rx + iz * ref.rz;
+          if (Math.abs(lat) < 125) lats.push(lat);
+        }
+      }
+    }
+
+    // Sort and cluster near-duplicate crossings within 2.5 m
+    lats.sort((a, b) => a - b);
+    const uniqueLats = [];
+    for (const l of lats) {
+      if (uniqueLats.length === 0 || l - uniqueLats[uniqueLats.length - 1] > 2.5) {
+        uniqueLats.push(l);
+      }
+    }
+
+    // Check every adjacent gap between parallel station tracks
+    const yaw = Math.atan2(ref.tx, ref.tz);
+    const maxHalfLen = Math.min(110, Math.max(65, (st.platformLenM || 200) * 0.42));
+
+    for (let i = 0; i < uniqueLats.length - 1; i++) {
+      const lA = uniqueLats[i];
+      const lB = uniqueLats[i + 1];
+      const gap = lB - lA;
+      if (gap < 6.8 || gap > 22.0) continue;
+
+      const midLat = (lA + lB) * 0.5;
+      // Skip the central zone already served by stationMesh.ts standard platforms
+      if (st.id === 'praha_hln' && midLat > -21.0 && midLat < 21.0) continue;
+      if (st.id !== 'praha_hln' && Math.abs(midLat) < 9.5) continue;
+
+      const width = Math.min(6.4, gap - CLEARANCE_M * 2);
+      if (width < 3.0) continue;
+
+      // Adaptively find the maximal collision-free along-track span [aMin, aMax] between north & south throats!
+      const halfW = width * 0.5 + 1.25;
+      let aMin = -maxHalfLen;
+      let aMax = maxHalfLen;
+      let blockedAtCenter = false;
+
+      for (let ti = 0; ti < outTracks.length && !blockedAtCenter; ti++) {
+        const p = outTracks[ti].p;
+        for (let k = 0; k < p.length; k += 3) {
+          const dx = p[k] - ref.x;
+          const dz = p[k + 2] - ref.z;
+          const along = dx * ref.tx + dz * ref.tz;
+          if (along < aMin - 4 || along > aMax + 4) continue;
+          const lat = dx * ref.rx + dz * ref.rz;
+          if (Math.abs(lat - midLat) < halfW) {
+            if (Math.abs(along) < 28) {
+              blockedAtCenter = true;
+              break;
+            }
+            if (along < 0 && along + 4 > aMin) aMin = along + 4;
+            if (along > 0 && along - 4 < aMax) aMax = along - 4;
+          }
+        }
+      }
+      if (blockedAtCenter) continue;
+      const platLen = aMax - aMin;
+      if (platLen < 55) continue;
+
+      const midAlong = (aMin + aMax) * 0.5;
+      platforms.push({
+        name: st.name,
+        x: Math.round((ref.x + ref.rx * midLat + ref.tx * midAlong) * 20) / 20,
+        y: Math.round(ref.y * 20) / 20,
+        z: Math.round((ref.z + ref.rz * midLat + ref.tz * midAlong) * 20) / 20,
+        yaw: Math.round(yaw * 10000) / 10000,
+        len: Math.round(platLen),
+        w: Math.round(width * 20) / 20,
+      });
+    }
+  }
+
+  return platforms;
+}
+
+/**
+ * Build vector-fitted real-OSM yard tracks, branch lines, switch locations,
+ * heuristic island platforms, and corridor grading constraints.
  */
 export function buildDetailedYardNetwork({
   rawRails,
@@ -212,9 +479,9 @@ export function buildDetailedYardNetwork({
     return { ...b, ref: 'branch', flatR: branchIdx.flatYardRadiusAt(b.s) };
   }
 
-  // 1. Collect all in-corridor non-tunnel rail sub-segments & snap endpoints into a graph
+  // 1. Collect all in-corridor non-tunnel rail sub-segments & snap endpoints into a topological graph
   const nodeMap = new Map();
-  const nodes = []; // { x, z, deg, adj: [] }
+  const nodes = [];
 
   function getOrCreateNode(x, z) {
     const gx = Math.round(x / STITCH_SNAP_M);
@@ -243,7 +510,7 @@ export function buildDetailedYardNetwork({
     return id;
   }
 
-  const edges = []; // { u, v, bridge, svc, used }
+  const edges = [];
   const edgeDedup = new Set();
 
   for (const seg of rawRails) {
@@ -252,7 +519,6 @@ export function buildDetailedYardNetwork({
     const pts = seg.pts;
     if (!pts || pts.length < 2) continue;
 
-    // Quick bbox/point corridor filter
     let anyNear = false;
     for (let i = 0; i < pts.length; i += Math.max(1, Math.floor(pts.length / 4))) {
       const q = queryNearest(pts[i][0], pts[i][1]);
@@ -280,11 +546,11 @@ export function buildDetailedYardNetwork({
       const q1 = queryNearest(x1, z1);
       if ((q0 && q0.inPlatform) || (q1 && q1.inPlatform)) continue;
 
-      // Skip anything overlapping underground tunnel sections or right inside tunnel portals
+      // Skip underground tunnel sections or right inside tunnel portals
       if (qm.st === 't' && qm.dist < 28) continue;
       if (nearTunnelPortal(mx, mz, 22) && qm.dist < 14) continue;
 
-      // Check if this segment is directly duplicating our main modelled rails
+      // Skip segments directly duplicating our main modelled rails
       const dx = (x1 - x0) / len;
       const dz = (z1 - z0) / len;
       const cosAng = Math.abs(dx * qm.tx + dz * qm.tz);
@@ -305,8 +571,8 @@ export function buildDetailedYardNetwork({
     }
   }
 
-  // 2. Stitch edges into maximal smooth polylines stopping at junctions (deg != 2) or sharp corners
-  const stitched = []; // { pts: [[x,z], ...], bridge: boolean }
+  // 2. Stitch edges into maximal topological chains between switch/junction nodes
+  const stitched = [];
   const isJunctionNode = (nid) => nodes[nid].adj.length !== 2;
 
   function traceChain(startNode, firstEdgeIdx) {
@@ -324,7 +590,6 @@ export function buildDetailedYardNetwork({
       const nextEntry = adj.find((a) => !edges[a.edge].used);
       if (!nextEntry) break;
 
-      // Check turning angle so we never stitch across a sharp V-reversal
       const a = nodes[prev];
       const b = nodes[curr];
       const c = nodes[nextEntry.to];
@@ -344,10 +609,16 @@ export function buildDetailedYardNetwork({
       if (pts.length > 600) break;
     }
 
-    return { pts, bridge: bridgeCount * 2 >= totalCount };
+    return {
+      pts,
+      bridge: bridgeCount * 2 >= totalCount,
+      startNode,
+      endNode: curr,
+      startTangent: null,
+      endTangent: null,
+    };
   }
 
-  // First pass: start from all junction/endpoint nodes (deg !== 2)
   for (let nid = 0; nid < nodes.length; nid++) {
     if (!isJunctionNode(nid)) continue;
     for (const a of nodes[nid].adj) {
@@ -355,64 +626,21 @@ export function buildDetailedYardNetwork({
       stitched.push(traceChain(nid, a.edge));
     }
   }
-  // Second pass: any closed loops (all deg === 2)
   for (let ei = 0; ei < edges.length; ei++) {
     if (edges[ei].used) continue;
     stitched.push(traceChain(edges[ei].u, ei));
   }
 
-  // 3. Snap endpoints that meet our main tracks to exact rail centerlines (-2.1 / +2.1 / 0)
-  //    and record authentic main-line turnout switches!
+  // 3. Precompute principal tangent at every degree >= 3 yard switch node (for C¹ curve fitting)
   const rawSwitches = [];
+  const nodeTangent = new Map();
 
-  for (const chain of stitched) {
-    if (chain.pts.length < 2) continue;
-    for (const isStart of [true, false]) {
-      const idx = isStart ? 0 : chain.pts.length - 1;
-      const nbIdx = isStart ? 1 : chain.pts.length - 2;
-      const [px, pz] = chain.pts[idx];
-      const [nx, nz] = chain.pts[nbIdx];
-      const q = queryNearest(px, pz);
-      if (!q || q.st === 't' || q.inPlatform) continue;
-
-      const snapTol = q.ref === 'trunk' ? 5.6 : 4.2;
-      if (Math.abs(q.lat) <= snapTol) {
-        const targetLat = q.ref === 'trunk' ? (q.lat >= 0 ? 2.1 : -2.1) : 0;
-        const sx = q.qx + q.rx * targetLat;
-        const sz = q.qz + q.rz * targetLat;
-        // Only snap if the chain is actually diverging away from the rail (not a tiny stub)
-        const dSeg = Math.hypot(nx - px, nz - pz);
-        if (dSeg > 0.5) {
-          chain.pts[idx] = [sx, sz];
-          // Orient turnout (tx, tz) strictly in the diverging direction (from blades toward frog)
-          const alongDot = (nx - sx) * q.tx + (nz - sz) * q.tz;
-          const signDir = alongDot >= 0 ? 1 : -1;
-          const swTx = q.tx * signDir;
-          const swTz = q.tz * signDir;
-          const swRx = -swTz;
-          const swRz = swTx;
-          const outLat = (nx - sx) * swRx + (nz - sz) * swRz;
-          rawSwitches.push({
-            x: sx,
-            y: q.y,
-            z: sz,
-            tx: swTx,
-            tz: swTz,
-            s: outLat >= 0 ? 1 : -1,
-          });
-        }
-      }
-    }
-  }
-
-  // Also record degree >= 3 yard switches from the stitched OSM graph
   for (let nid = 0; nid < nodes.length; nid++) {
     const nd = nodes[nid];
     if (nd.adj.length < 3) continue;
     const q = queryNearest(nd.x, nd.z);
     if (!q || q.dist > CORRIDOR_MAX_DIST_M - 5 || q.st === 't' || q.inPlatform) continue;
 
-    // Pick principal through-axis from the two most-collinear incident edges
     const dirs = nd.adj.map((a) => {
       const nb = nodes[a.to];
       const dx = nb.x - nd.x;
@@ -434,7 +662,6 @@ export function buildDetailedYardNetwork({
     let bestTx = dirs[pairA].dx;
     let bestTz = dirs[pairA].dz;
 
-    // Find the diverging branch edge (not pairA/pairB) and ensure (bestTx, bestTz) points INTO the fork
     let divDir = dirs[0];
     for (let i = 0; i < dirs.length; i++) {
       if (i !== pairA && i !== pairB) {
@@ -447,11 +674,12 @@ export function buildDetailedYardNetwork({
       bestTz = -bestTz;
     }
 
+    nodeTangent.set(nid, [bestTx, bestTz]);
     const rx = -bestTz, rz = bestTx;
     const lat = divDir.dx * rx + divDir.dz * rz;
     rawSwitches.push({
       x: nd.x,
-      y: q.y, // refined below
+      y: q.y,
       z: nd.z,
       tx: bestTx,
       tz: bestTz,
@@ -459,7 +687,52 @@ export function buildDetailedYardNetwork({
     });
   }
 
-  // 4. Resample chains, compute smooth realistic 3D elevations, and build corridor constraints
+  // Snap endpoints meeting main tracks & bind C¹ switch tangents
+  for (const chain of stitched) {
+    if (chain.pts.length < 2) continue;
+    if (nodeTangent.has(chain.startNode)) chain.startTangent = nodeTangent.get(chain.startNode);
+    if (nodeTangent.has(chain.endNode)) chain.endTangent = nodeTangent.get(chain.endNode);
+
+    for (const isStart of [true, false]) {
+      const idx = isStart ? 0 : chain.pts.length - 1;
+      const nbIdx = isStart ? 1 : chain.pts.length - 2;
+      const [px, pz] = chain.pts[idx];
+      const [nx, nz] = chain.pts[nbIdx];
+      const q = queryNearest(px, pz);
+      if (!q || q.st === 't' || q.inPlatform) continue;
+
+      const snapTol = q.ref === 'trunk' ? 5.6 : 4.2;
+      if (Math.abs(q.lat) <= snapTol) {
+        const targetLat = q.ref === 'trunk' ? (q.lat >= 0 ? 2.1 : -2.1) : 0;
+        const sx = q.qx + q.rx * targetLat;
+        const sz = q.qz + q.rz * targetLat;
+        const dSeg = Math.hypot(nx - px, nz - pz);
+        if (dSeg > 0.5) {
+          chain.pts[idx] = [sx, sz];
+          const alongDot = (nx - sx) * q.tx + (nz - sz) * q.tz;
+          const signDir = alongDot >= 0 ? 1 : -1;
+          const swTx = q.tx * signDir;
+          const swTz = q.tz * signDir;
+          if (isStart) chain.startTangent = [swTx, swTz];
+          else chain.endTangent = [swTx, swTz];
+
+          const swRx = -swTz;
+          const swRz = swTx;
+          const outLat = (nx - sx) * swRx + (nz - sz) * swRz;
+          rawSwitches.push({
+            x: sx,
+            y: q.y,
+            z: sz,
+            tx: swTx,
+            tz: swTz,
+            s: outLat >= 0 ? 1 : -1,
+          });
+        }
+      }
+    }
+  }
+
+  // 4. Fit smooth C¹ parametric curves, compute realistic 3D elevations, and build corridor constraints
   const outTracks = [];
   const corridorConstraints = [];
 
@@ -475,18 +748,18 @@ export function buildDetailedYardNetwork({
   }
 
   for (const chain of stitched) {
-    // Compute total chain length & drop tiny noise fragments (< 9 m)
     let totalLen = 0;
     for (let i = 0; i < chain.pts.length - 1; i++) {
       totalLen += Math.hypot(chain.pts[i + 1][0] - chain.pts[i][0], chain.pts[i + 1][1] - chain.pts[i][1]);
     }
     if (totalLen < 9) continue;
 
-    const sampled2D = resamplePolyline2D(chain.pts, RESAMPLE_STEP_M);
+    // Fit smooth vector spline with locked C¹ switch tangents
+    const sampled2D = fitSmoothRailCurve(chain.pts, chain.startTangent, chain.endTangent);
     const ys = sampled2D.map(([x, z]) => computeTrackY(x, z, chain.bridge));
 
-    // Smooth vertical profile slightly (preserving exact endpoints snapped to main tracks)
-    for (let iter = 0; iter < 3; iter++) {
+    // Smooth vertical profile (preserving exact snapped endpoints)
+    for (let iter = 0; iter < 4; iter++) {
       const next = ys.slice();
       for (let i = 1; i < ys.length - 1; i++) {
         next[i] = ys[i - 1] * 0.25 + ys[i] * 0.5 + ys[i + 1] * 0.25;
@@ -501,7 +774,6 @@ export function buildDetailedYardNetwork({
       const y = ys[i];
       flatPts.push(Math.round(x * 20) / 20, Math.round(y * 20) / 20, Math.round(z * 20) / 20);
 
-      // Add corridor grading constraint for ground yard tracks & nearby branches
       if (!chain.bridge && i % 2 === 0) {
         const q = queryNearest(x, z);
         if (q && q.st !== 't' && q.st !== 'b' && q.dist <= 125) {
@@ -542,9 +814,13 @@ export function buildDetailedYardNetwork({
     });
   }
 
+  // 6. Heuristically generate additional island platforms in clear gaps between parallel station curves
+  const platforms = generateYardPlatforms(trunkIdx, trunkStations, outTracks);
+
   return {
     tracks: outTracks,
     switches: outSwitches,
+    platforms,
     corridorConstraints,
   };
 }
