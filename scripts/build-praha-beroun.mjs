@@ -1760,6 +1760,20 @@ async function main() {
   };
   const trunkWalls = buildRetainingWalls(trunkPts, H, TRACK_HALF, trunkStations.map((s) => s.s), tr1.crossings, 28000);
   const branchWalls = buildRetainingWalls(branchPts, H, 0, branchStations.map((s) => s.s), tr2.crossings, 0);
+  const yardPtsFlat = [];
+  for (const yt of yardNet.tracks) {
+    for (let k = 0; k < yt.p.length; k += 6) yardPtsFlat.push(yt.p[k], yt.p[k + 2]);
+  }
+  const hasYardOnSide = (px, pz, rx, rz, side) => {
+    const cx = px + rx * side * 11;
+    const cz = pz + rz * side * 11;
+    for (let k = 0; k < yardPtsFlat.length; k += 2) {
+      const dx = yardPtsFlat[k] - cx;
+      const dz = yardPtsFlat[k + 1] - cz;
+      if (dx * dx + dz * dz < 16 * 16) return true;
+    }
+    return false;
+  };
   const noiseBarriers = [];
   for (const side of [-1, 1]) {
     let spanStart = null;
@@ -1774,6 +1788,7 @@ async function main() {
         !trunkStations.some((st) => Math.abs(st.s - p.s) < 220) &&
         !tr1.crossings.some((cr) => Math.abs(cr.s - p.s) < 55) &&
         Math.abs(p.s - sJ) > 250 &&
+        !hasYardOnSide(p.x, p.z, rx, rz, side) &&
         countRes(p.x, p.z, rx, rz, side) >= 2;
       if (eligible) { if (spanStart === null) spanStart = p.s; }
       else if (spanStart !== null) {

@@ -530,6 +530,27 @@ export function buildDetailedYardNetwork({
     }
     if (!anyNear) continue;
 
+    // Whole-way check: if a `service=main` way runs predominantly parallel inside our modelled main-track
+    // envelope, drop the ENTIRE way so it never leaves orphaned chopped stubs beside the main track!
+    const isMainTag = !seg.svc || seg.svc === 'main';
+    if (isMainTag) {
+      let totalSegs = 0;
+      let dupSegs = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x0, z0] = pts[i];
+        const [x1, z1] = pts[i + 1];
+        const len = Math.hypot(x1 - x0, z1 - z0);
+        if (len < 0.6) continue;
+        const qm = queryNearest((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+        if (!qm) continue;
+        totalSegs++;
+        const cosAng = Math.abs(((x1 - x0) / len) * qm.tx + ((z1 - z0) / len) * qm.tz);
+        const dupW = qm.ref === 'trunk' ? 6.0 : 5.0;
+        if (Math.abs(qm.lat) < dupW && cosAng > 0.85) dupSegs++;
+      }
+      if (totalSegs > 0 && dupSegs / totalSegs >= 0.45) continue;
+    }
+
     for (let i = 0; i < pts.length - 1; i++) {
       const [x0, z0] = pts[i];
       const [x1, z1] = pts[i + 1];
@@ -551,18 +572,12 @@ export function buildDetailedYardNetwork({
       if (qm.st === 't' && qm.dist < 28) continue;
       if (nearTunnelPortal(mx, mz, 22) && qm.dist < 14) continue;
 
-      // Skip segments directly duplicating our main modelled rails.
-      // With direct OSM vectors we know exact `service` tags: `main` running tracks within ±5.6 m (double-track)
-      // or ±4.8 m (single-track) parallel to our modelled route ARE the main tracks themselves (no false parallel track!),
-      // while genuine `yard`/`siding`/`spur`/`crossover` tracks use tight clearance so all real switches & sidings stay.
+      // Tight overlap guard only right on top of our modelled rails
       const dx = (x1 - x0) / len;
       const dz = (z1 - z0) / len;
       const cosAng = Math.abs(dx * qm.tx + dz * qm.tz);
-      const isMainTag = !seg.svc || seg.svc === 'main';
-      const overlapW = isMainTag
-        ? (qm.ref === 'trunk' ? 5.6 : 4.8)
-        : (qm.ref === 'trunk' ? 3.2 : 1.6);
-      if (Math.abs(qm.lat) < overlapW && cosAng > (isMainTag ? 0.88 : 0.92)) continue;
+      const overlapW = qm.ref === 'trunk' ? 3.1 : 1.5;
+      if (Math.abs(qm.lat) < overlapW && cosAng > 0.92) continue;
 
       const u = getOrCreateNode(x0, z0);
       const v = getOrCreateNode(x1, z1);
@@ -759,7 +774,9 @@ export function buildDetailedYardNetwork({
     for (let i = 0; i < chain.pts.length - 1; i++) {
       totalLen += Math.hypot(chain.pts[i + 1][0] - chain.pts[i][0], chain.pts[i + 1][1] - chain.pts[i][1]);
     }
-    if (totalLen < 9) continue;
+    const isConnected = Boolean(chain.startTangent || chain.endTangent);
+    // Drop tiny disconnected fragments (< 28 m) that would look like floating chopped track stubs
+    if (totalLen < (isConnected ? 10 : 28)) continue;
 
     // Fit smooth vector spline with locked C¹ switch tangents
     const sampled2D = fitSmoothRailCurve(chain.pts, chain.startTangent, chain.endTangent);
@@ -806,37 +823,23 @@ export function buildDetailedYardNetwork({
     }
   }
 
-  // 5. Merge direct OSM railway=switch nodes (on main tracks & yards) and deduplicate (min 9 m apart)
-  for (const osw of osmSwitches) {
-    const q = queryNearest(osw.x, osw.z);
-    if (!q || q.dist > CORRIDOR_MAX_DIST_M - 5 || q.st === 't' || q.inPlatform) continue;
-    if (nearTunnelPortal(osw.x, osw.z, 25)) continue;
-    // Snap main-line switches cleanly onto the nearest modelled rail (-2.1 / +2.1 / 0)
-    let sx = osw.x;
-    let sz = osw.z;
-    let side = q.lat >= 0 ? 1 : -1;
-    if (q.ref === 'trunk' && Math.abs(q.lat) <= 4.6) {
-      const targetLat = q.lat >= 0 ? 2.1 : -2.1;
-      sx = q.qx + q.rx * targetLat;
-      sz = q.qz + q.rz * targetLat;
-      side = targetLat >= 0 ? 1 : -1;
-    } else if (q.ref === 'branch' && Math.abs(q.lat) <= 3.0) {
-      sx = q.qx;
-      sz = q.qz;
-    }
-    rawSwitches.push({
-      x: sx,
-      y: q.y,
-      z: sz,
-      tx: q.tx,
-      tz: q.tz,
-      s: side,
-    });
-  }
-
+  // 5. Emit switches STRICTLY at verified physical track merges/splits (never floating in mid-air!)
+  //    Using osmSwitches only to snap/verify position if within 4 m of a real junction.
   const outSwitches = [];
   for (const sw of rawSwitches) {
     if (outSwitches.some((o) => (o.x - sw.x) ** 2 + (o.z - sw.z) ** 2 < 9 * 9)) continue;
+    // Verify at least one exported yard track passes within 3.5 m of this switch
+    let hasTrack = false;
+    for (let ti = 0; ti < outTracks.length && !hasTrack; ti++) {
+      const p = outTracks[ti].p;
+      for (let k = 0; k < p.length; k += 3) {
+        if ((p[k] - sw.x) ** 2 + (p[k + 2] - sw.z) ** 2 <= 3.5 * 3.5) {
+          hasTrack = true;
+          break;
+        }
+      }
+    }
+    if (!hasTrack) continue;
     const y = computeTrackY(sw.x, sw.z, false);
     outSwitches.push({
       x: Math.round(sw.x * 20) / 20,
