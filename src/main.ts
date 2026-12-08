@@ -34,8 +34,6 @@ import {
 import { RailWorldStreamer } from './world/railWorldStreamer';
 import {
   buildDetailedYardTracksWorld,
-  buildJunctionWorld,
-  buildPrahaHlnYard,
   buildTrackWorld,
   type TrackWorldHandle,
 } from './world/trackMesh';
@@ -156,15 +154,15 @@ async function bootstrap(): Promise<void> {
   const stationWorlds: StationWorldHandle[] = [];
   const sceneryWorlds: SceneryWorldHandle[] = [];
 
-  // Trunk (Line 171): double-track, electrified, expanded Praha hl.n. hall yard + full real-OSM yard/switch network
+  const osmPlatformStations = new Set<string>((yardData?.platforms ?? []).map((p) => p.name));
+
+  // Trunk (Line 171): exact single-track driving path + unified OSM railway graph for all parallel tracks, yards & switches
   const trunkTrack = buildTrackWorld(trunkSpline);
-  const prahaYard = buildPrahaHlnYard(trunkSpline);
   const trunkCatenary = buildCatenaryWorld(trunkSpline);
-  const trunkStations = buildStationsWorld(trunkSpline);
+  const trunkStations = buildStationsWorld(trunkSpline, osmPlatformStations);
   const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true });
   scene.add(
     trunkTrack.group,
-    prahaYard,
     trunkCatenary.group,
     trunkStations.group,
     trunkScenery.group,
@@ -182,28 +180,21 @@ async function bootstrap(): Promise<void> {
   stationWorlds.push(trunkStations);
   sceneryWorlds.push(trunkScenery);
 
-  // Branch (Line 122 Pražský Semmering): single-track from Smíchov-jih junction, non-electrified
+  // Branch (Line 122 Pražský Semmering): exact single-track driving path from Smíchov-jih switch, non-electrified
   let branchScenery: SceneryWorldHandle | null = null;
   if (branchSpline && junctionInfo) {
     const branchTrack = buildTrackWorld(branchSpline, {
       bufferStart: false,
       bufferEnd: true,
       ballastPolygonOffset: true,
-      skipSleepersUntilS: 40,
+      skipSleepersUntilS: 15,
     });
-    const branchStations = buildStationsWorld(branchSpline);
+    const branchStations = buildStationsWorld(branchSpline, osmPlatformStations);
     branchScenery = buildSceneryWorld(branchSpline, terrain, {
       skipSignals: true,
       skipStartTreesM: 120,
     });
-    const junctionGroup = buildJunctionWorld(
-      trunkSpline,
-      branchSpline,
-      repySpline,
-      junctionInfo.sJunction,
-      junctionInfo.side,
-    );
-    scene.add(branchTrack.group, branchStations.group, branchScenery.group, junctionGroup);
+    scene.add(branchTrack.group, branchStations.group, branchScenery.group);
     trackWorlds.push(branchTrack);
     stationWorlds.push(branchStations);
     sceneryWorlds.push(branchScenery);

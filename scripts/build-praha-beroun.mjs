@@ -30,7 +30,12 @@ import {
   solveCorridor,
   makeUnifiedSampler,
 } from './lib/conform.mjs';
-import { buildDetailedYardNetwork } from './lib/yardBuilder.mjs';
+import {
+  loadOsmRailGraph,
+  traceRouteOnOsmGraph,
+  osmPathToPolyline,
+  buildUnifiedGraphWorld,
+} from './lib/osmRailGraph.mjs';
 
 const OUT_DIR = path.resolve('public/data/praha-beroun');
 const CACHE_DIR = path.resolve('.cache/tiles');
@@ -1232,63 +1237,18 @@ async function main() {
   const roads = [];
   const rawBuildings = [];
 
-  // 2a. Direct unquantized OSM railway vectors from repo-stored Czech railway PBF (data/osm/cz-railways.osm.pbf)
-  const CZ_RAIL_PBF = path.resolve('data/osm/cz-railways.osm.pbf');
-  const CORRIDOR_RAIL_GEOJSON = path.resolve('.cache/osm/praha-beroun-rail.geojson');
-  let usedDirectOsmRails = false;
-  try {
-    let geojsonReady = false;
-    try {
-      await fs.access(CORRIDOR_RAIL_GEOJSON);
-      geojsonReady = true;
-    } catch {
-      try {
-        await fs.access(CZ_RAIL_PBF);
-        await fs.mkdir(path.dirname(CORRIDOR_RAIL_GEOJSON), { recursive: true });
-        const tmpPbf = path.resolve('.cache/osm/praha-beroun-rail.osm.pbf');
-        execFileSync('osmium', ['extract', '-b', '14.04,49.90,14.50,50.11', CZ_RAIL_PBF, '-o', tmpPbf, '--overwrite']);
-        execFileSync('osmium', ['export', tmpPbf, '-o', CORRIDOR_RAIL_GEOJSON, '--overwrite']);
-        geojsonReady = true;
-      } catch {
-        // Fallback to MVT tiles if osmium / PBF not present
-      }
-    }
-    if (geojsonReady) {
-      const gj = JSON.parse(await fs.readFile(CORRIDOR_RAIL_GEOJSON, 'utf8'));
-      for (const feat of gj.features) {
-        const props = feat.properties || {};
-        if (feat.geometry?.type === 'Point' && props.railway === 'switch') {
-          const [lon, lat] = feat.geometry.coordinates;
-          const [x, z] = latLonToXZ(lat, lon);
-          osmSwitches.push({ x, z });
-          continue;
-        }
-        if (feat.geometry?.type === 'LineString' && props.railway === 'rail') {
-          const coords = feat.geometry.coordinates;
-          if (!coords || coords.length < 2) continue;
-          const pts = coords.map(([lon, lat]) => latLonToXZ(lat, lon));
-          const isTunnel = props.tunnel === 'yes' || props.tunnel === 'building_passage';
-          const isBridge = props.bridge === 'yes' || props.bridge === 'viaduct' || props.bridge === 'trestle';
-          const brunnel = isTunnel ? 'tunnel' : isBridge ? 'bridge' : 'ground';
-          const svc = props.service || 'main';
-          if (!isTunnel) {
-            allRawRails.push({ pts, brunnel, svc });
-            const simp = simplifyDP(pts, 4);
-            if (simp.length >= 2) {
-              const flat = [];
-              for (const [px, pz] of simp) flat.push(Math.round(px * 2) / 2, Math.round(pz * 2) / 2);
-              roads.push({ c: 'r', p: flat });
-            }
-          }
-        }
-      }
-      usedDirectOsmRails = allRawRails.length > 100;
-      console.log(
-        `Loaded direct OSM vectors (cz-railways.osm.pbf): ${allRawRails.length} rail ways, ${osmSwitches.length} real switches`,
-      );
-    }
-  } catch (err) {
-    console.warn('Direct OSM railway load failed, falling back to MVT tiles:', err);
+  // 2a. Load SINGLE unified OSM railway graph from data/osm/cz-railways.osm.pbf (exact node.id topology!)
+  const osmGraph = await loadOsmRailGraph({ latLonToXZ });
+  console.log(
+    `Loaded unified OSM railway graph: ${osmGraph.nodes.size} nodes, ${osmGraph.edges.length} edges, ${osmGraph.platforms.length} real platforms`,
+  );
+  // Add lightweight rail polylines for 2D nav map
+  for (let i = 0; i < osmGraph.edges.length; i += 3) {
+    const e = osmGraph.edges[i];
+    if (e.brunnel === 'tunnel') continue;
+    const nu = osmGraph.nodes.get(e.u);
+    const nv = osmGraph.nodes.get(e.v);
+    roads.push({ c: 'r', p: [Math.round(nu.x), Math.round(nu.z), Math.round(nv.x), Math.round(nv.z)] });
   }
 
   await mapConcurrent(railTileCoords, 16, async ([tx, ty]) => {
@@ -1299,29 +1259,8 @@ async function main() {
         const feat = tr.feature(i);
         if (feat.type !== 2) continue;
         const cls = feat.properties.class;
-        const sub = feat.properties.subclass;
-        const svc = feat.properties.service;
         const brunnel = feat.properties.brunnel || 'ground';
         const geom = feat.loadGeometry();
-        if (cls === 'rail' && sub !== 'tram' && sub !== 'subway' && sub !== 'light_rail') {
-          const isMainCandidate = svc !== 'spur' && svc !== 'yard' && svc !== 'siding';
-          for (const line of geom) {
-            if (!line || line.length < 2) continue;
-            const pts = line.map((pt) => latLonToXZ(...tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, MVT_ZOOM)));
-            if (isMainCandidate) railSegments.push({ pts, brunnel });
-            if (!usedDirectOsmRails && brunnel !== 'tunnel') {
-              const fine = simplifyDP(pts, 0.45);
-              if (fine.length >= 2) allRawRails.push({ pts: fine, brunnel, svc: svc || 'main' });
-              const simp = simplifyDP(pts, 4);
-              if (simp.length >= 2) {
-                const flat = [];
-                for (const [px, pz] of simp) flat.push(Math.round(px * 2) / 2, Math.round(pz * 2) / 2);
-                roads.push({ c: 'r', p: flat });
-              }
-            }
-          }
-          continue;
-        }
         if (['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'].includes(cls)) {
           if (brunnel === 'tunnel') continue;
           const layerNum = Number(feat.properties.layer) || 0;
@@ -1431,19 +1370,21 @@ async function main() {
   // 3. High-resolution natural DEM (Terrarium z=14, ~6 m px) along BOTH lines
   const natural = await buildHiResNatural([...berounXZ, ...repyXZ], railSegments, heights, stepX, stepZ, sampleTerrarium);
 
-  // 4. SHARED NETWORK — trunk (double-track, electrified) Praha hl.n. – Smíchov – Beroun
-  console.log('Extracting trunk Line 171 (Praha hl.n. - Smíchov - Beroun)...');
-  const trunkPts = cleanAndResampleCenterline(extractMainlineFromRailSegments(railSegments, ROUTE_WAYPOINTS), 20);
+  // 4. UNIFIED OSM GRAPH ROUTING — both routes are exact paths of real single-track edges on the SAME graph!
+  console.log('Tracing Line 171 (Praha hl.n. - Smíchov - Beroun) on unified OSM graph...');
+  const osm171 = traceRouteOnOsmGraph(osmGraph, berounXZ);
+  const trunkPts = cleanAndResampleCenterline(osmPathToPolyline(osmGraph, osm171.nodeIds, osm171.edgeIds), 20);
   const trunkLenM = buildVerticalProfile(trunkPts, natural, 0.0085, ROUTE_WAYPOINTS);
   assignSpeedLimits(trunkPts);
-  console.log(`  Trunk: ${(trunkLenM / 1000).toFixed(2)} km`);
+  console.log(`  Line 171: ${(trunkLenM / 1000).toFixed(2)} km (${osm171.edgeIds.length} exact OSM edges)`);
 
   const trunkStations = snapStations(ROUTE_WAYPOINTS, trunkPts, trunkLenM);
   const smichov = trunkStations.find((st) => st.id === 'praha_smichov');
 
-  // Branch: Odbočka Smíchov-jih → Hlubočepy → viadukty → Řepy (single-track, non-electrified)
-  console.log('Extracting branch Line 122 (Pražský Semmering) and attaching it to the trunk...');
-  const repyRaw = cleanAndResampleCenterline(extractMainlineFromRailSegments(railSegments, REPY_WAYPOINTS), 20);
+  console.log('Tracing Line 122 (Pražský Semmering) on unified OSM graph...');
+  const repyStationXZ = REPY_WAYPOINTS.filter((w) => w.id).map((w) => latLonToXZ(w.lat, w.lon));
+  const osm122 = traceRouteOnOsmGraph(osmGraph, repyStationXZ);
+  const repyRaw = cleanAndResampleCenterline(osmPathToPolyline(osmGraph, osm122.nodeIds, osm122.edgeIds), 20);
   const minJ = smichov.s + smichov.platformLenM * 0.5 + 175;
   const branch = buildBranchFromTrunk(trunkPts, repyRaw, minJ);
   const sJ = branch.sJ;
@@ -1456,15 +1397,16 @@ async function main() {
     blendM: 520,
   });
   assignRegionalSpeedLimits(branchPts, 70);
-  for (const p of branchPts) if (p.s < 140) p.maxSpeedKmh = 40; // diverging switch speed
-  console.log(`  Branch: ${(branchLenM / 1000).toFixed(2)} km from junction s=${sJ.toFixed(0)} m`);
+  for (const p of branchPts) if (p.s < 140) p.maxSpeedKmh = 40;
+  console.log(`  Line 122 branch: ${(branchLenM / 1000).toFixed(2)} km from junction s=${sJ.toFixed(0)} m (${osm122.edgeIds.length} exact OSM edges)`);
 
   const branchStations = snapStations(REPY_WAYPOINTS, branchPts, branchLenM, (w) => w.schedMin > 6);
+  const routeEdgeSet = new Set([...osm171.edgeIds, ...osm122.edgeIds]);
 
   // 5. Road × rail grade separation (marks underpass bridges BEFORE the terrain is solved)
   const tr1 = classifyRoadCrossings(trunkPts, roads, natural, {
     totalLenM: trunkLenM,
-    halfSp: TRACK_HALF,
+    halfSp: 0,
     urbanUntilS: 5600,
     viaductZones: [[1740, 2350], [3840, 4280]],
     stationsS: trunkStations.map((s) => s.s),
@@ -1576,7 +1518,7 @@ async function main() {
   const landCoarse = new Uint8Array(GRID_X * GRID_Z);
   for (let iz = 0; iz < GRID_Z; iz++) for (let ix = 0; ix < GRID_X; ix++) landCoarse[iz * GRID_X + ix] = landFine[iz * SUB * FX + ix * SUB];
 
-  // 7b. Extract detailed real-OSM yard tracks, parallel station tracks, branches & turnouts
+  // 7b. Extract ALL remaining edges, real degree>=3 switches, and real OSM platforms from the SAME unified OSM graph!
   const prePortals = [];
   for (const pts of [trunkPts, branchPts]) {
     for (let i = 0; i < pts.length; i++) {
@@ -1586,19 +1528,30 @@ async function main() {
   }
   const nearPortalPre = (x, z, rad = 22) => prePortals.some(([px, pz]) => (x - px) ** 2 + (z - pz) ** 2 < rad * rad);
 
-  console.log(`Extracting real-OSM detailed yard tracks & switches from ${allRawRails.length} raw rail segments...`);
-  const yardNet = buildDetailedYardNetwork({
-    rawRails: allRawRails,
-    osmSwitches,
+  const B = makePolySampler(branchPts);
+  const trunkStationsXZ = trunkStations.map((st) => {
+    const p = T(st.s);
+    return { ...st, x: p.x, z: p.z };
+  });
+  const branchStationsXZ = branchStations.map((st) => {
+    const p = B(st.s);
+    return { ...st, x: p.x, z: p.z };
+  });
+
+  console.log('Extracting unified non-route OSM tracks, switches & real platforms from the SAME OSM graph...');
+  const yardNet = buildUnifiedGraphWorld({
+    graph: osmGraph,
+    routeEdgeSet,
     trunkPts,
     branchPts,
-    trunkStations,
-    branchStations,
+    trunkStations: trunkStationsXZ,
+    branchStations: branchStationsXZ,
     natural,
     nearTunnelPortal: nearPortalPre,
+    makeTrackSample,
   });
   console.log(
-    `  Detailed OSM yards: ${yardNet.tracks.length} continuous tracks, ${yardNet.switches.length} real switches, ${yardNet.corridorConstraints.length} grading constraints`,
+    `  Unified OSM graph: ${yardNet.tracks.length} tracks, ${yardNet.switches.length} exact switches, ${yardNet.platforms.length} real OSM platforms, ${yardNet.corridorConstraints.length} grading constraints`,
   );
 
   // 8. Solve the conforming corridor terrain for the WHOLE shared network + real OSM station yards
@@ -1798,15 +1751,15 @@ async function main() {
     }
   }
 
-  // 12. Assemble routes
+  // 12. Assemble routes (both routes are pure single-track physical paths on the unified OSM graph!)
   const stripXZ = (arr) => arr.map(({ x, z, ...rest }) => rest);
   const berounRoute = {
     id: 'praha-beroun',
     name: 'Trať 171: Praha hl.n. – Beroun (Linka S7)',
     electrified: '3kV_DC',
-    trackCount: 2,
+    trackCount: 1,
     trackGaugeM: 1.435,
-    trackSpacingM: 4.2,
+    trackSpacingM: 0,
     lengthM: Math.round(trunkLenM),
     points: serializePoints(trunkPts),
     stations: trunkStations,
@@ -1835,23 +1788,17 @@ async function main() {
     noiseBarriers: [],
   };
 
-  // Logical Line 122 route for physics/timetable: shared trunk s ≤ sJ (identical knots!) + branch.
-  // For s > sJ the reference line is offset back towards the trunk centreline by side·2.1·w(s),
-  // matched exactly by lane offsets, so track A runs exactly on the physical branch.
+  // Logical Line 122 route for physics/timetable: exact shared trunk s <= sJ + branch (zero lateral hacks!)
   const side = branch.side;
   const repyPts = [];
   for (const p of trunkPts) if (p.s < sJ - 0.5) repyPts.push({ ...p, maxSpeedKmh: Math.min(p.maxSpeedKmh, p.s > sJ - 170 ? 40 : 90) });
   repyPts.push({ x: tJ.x, y: tJ.y, z: tJ.z, s: sJ, structure: tJ.structure, maxSpeedKmh: 40 });
   for (let k = 1; k < branchPts.length; k++) {
     const p = branchPts[k];
-    const a = branchPts[Math.max(0, k - 1)], b = branchPts[Math.min(branchPts.length - 1, k + 1)];
-    const tl = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-    const rx = -(b.z - a.z) / tl, rz = (b.x - a.x) / tl;
-    const w = 1 - smoothstep(p.s / LANE_BLEND_M);
     repyPts.push({
-      x: p.x - rx * side * TRACK_HALF * w,
+      x: p.x,
       y: p.y,
-      z: p.z - rz * side * TRACK_HALF * w,
+      z: p.z,
       s: sJ + p.s,
       structure: p.structure,
       maxSpeedKmh: p.maxSpeedKmh,
@@ -1862,30 +1809,20 @@ async function main() {
     ...trunkStations.filter((st) => st.id === 'praha_hln' || st.id === 'praha_smichov'),
     ...branchStations.map((st) => ({ ...st, s: Math.round(st.s + sJ), km: Math.round(((st.s + sJ) / 1000) * 10) / 10 })),
   ];
-  const sideVal = side * TRACK_HALF;
   const repyRoute = {
     id: 'praha-repy',
     name: 'Trať 122: Praha hl.n. – Praha-Řepy (Pražský Semmering / S65)',
     electrified: '3kV_DC',
     electrifiedUntilS: Math.round(sJ),
-    trackCount: 2,
+    trackCount: 1,
     trackGaugeM: 1.435,
-    trackSpacingM: 4.2,
+    trackSpacingM: 0,
     lengthM: Math.round(repyLenM),
     points: serializePoints(repyPts),
     stations: repyStations,
     signals: buildSignals(repyStations, repyLenM),
     crossings: [],
     roadOverpasses: [],
-    lanes: [
-      { s: 0, o: [9.5, 9.5] },
-      { s: 285, o: [9.5, 9.5] },
-      { s: 435, o: [TRACK_HALF, -TRACK_HALF] },
-      { s: Math.round(sJ - 150), o: [TRACK_HALF, -TRACK_HALF] },
-      { s: Math.round(sJ - 40), o: [sideVal, sideVal] },
-      { s: Math.round(sJ), o: [sideVal, sideVal] },
-      { s: Math.round(sJ + LANE_BLEND_M), o: [0, 0] },
-    ],
     junction: { trunkRouteId: 'praha-beroun', sJunction: Math.round(sJ * 10) / 10, side, branchRouteId: 'praha-repy-branch' },
   };
 
