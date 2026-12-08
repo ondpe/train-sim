@@ -24,10 +24,14 @@ import {
 import { buildStationsWorld, type StationWorldHandle } from './world/stationMesh';
 import {
   AdaptiveBuildingsManager,
-  appendCoverWorldAsync,
-  appendInfraWorldAsync,
   buildBaseTerrainWorld,
 } from './world/terrainMesh';
+import {
+  applyTerrainSeason,
+  createTerrainSeasonUniforms,
+  type SeasonId,
+} from './world/terrainShader';
+import { RailWorldStreamer } from './world/railWorldStreamer';
 import {
   buildJunctionWorld,
   buildNetworkTurnoutsAndBranches,
@@ -210,9 +214,16 @@ async function bootstrap(): Promise<void> {
   let spline = trunkSpline;
   let activeSignals = signalsByRoute.get(route.id)!;
 
-  // Shared conforming terrain (coarse + high-res corridor + tunnel portal transitions + landmarks)
-  const worldGroup = buildBaseTerrainWorld(terrain, renderSplines);
-  scene.add(worldGroup);
+  // Shared smooth seasonal terrain (base + high-res conforming corridor + z=12 live world streamer)
+  const seasonUniforms = createTerrainSeasonUniforms('summer');
+  const baseTerrain = buildBaseTerrainWorld(terrain, renderSplines, seasonUniforms);
+  scene.add(baseTerrain.group);
+
+  const worldStreamer = new RailWorldStreamer(terrain, seasonUniforms, renderSplines, isTouch, {
+    onTileLoaded: (tx, ty) => baseTerrain.setDetailTileLoaded(tx, ty, true),
+    onTileEvicted: (tx, ty) => baseTerrain.setDetailTileLoaded(tx, ty, false),
+  });
+  scene.add(worldStreamer.group);
 
   const buildingsManager = new AdaptiveBuildingsManager();
   scene.add(buildingsManager.group);
@@ -342,6 +353,12 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const setSeason = (season: SeasonId) => {
+    const pal = applyTerrainSeason(seasonUniforms, season);
+    hemiLight.groundColor.set(pal.hemiGround);
+    topBarHandle?.setSeasonActive(season);
+  };
+
   topBarHandle = buildTopBar(topBarEl, TRAIN_LIST, services, weather.state, {
     onTrainChange: (id) => {
       const next = TRAIN_LIST.find((t) => t.id === id);
@@ -362,6 +379,7 @@ async function bootstrap(): Promise<void> {
       syncCameraFar();
       topBarHandle.updateWeatherLabel(weather.state, buildingsManager.getStats());
     },
+    onSeasonChange: setSeason,
     onLoadLiveMetar: async () => {
       const metar = await fetchLiveMetar('LKPR');
       const pragueNow = getPragueTimeHours();
@@ -405,6 +423,9 @@ async function bootstrap(): Promise<void> {
       const next = TRAIN_LIST.find((t) => t.id === trainId);
       if (next) setTrain(next);
     },
+    setSeason(season: SeasonId) {
+      setSeason(season);
+    },
     setMobileMode(on: boolean, showWelcome = false) {
       mobileCtrl.setEnabled(on, showWelcome);
     },
@@ -439,7 +460,7 @@ async function bootstrap(): Promise<void> {
     }),
   };
 
-  // PHASES 2–4: Progressive non-blocking background streaming (3D buildings FIRST for instant city skyline, then rivers/roads/cover)
+  // PHASES 2–3: Progressive non-blocking background streaming (3D buildings + 2D nav map layers; 3D terrain & roads stream via RailWorldStreamer)
   void (async () => {
     try {
       loadPill.textContent = 'Načítám 3D budovy koridoru…';
@@ -447,17 +468,14 @@ async function bootstrap(): Promise<void> {
       const bldgBuf = await bldgRes.arrayBuffer();
       buildingsManager.loadBuffer(bldgBuf);
 
-      loadPill.textContent = 'Načítám Vltavu, Berounku & silnice…';
-      const infraRes = await fetch('./data/praha-beroun/infra.json');
-      const infra = (await infraRes.json()) as InfraData;
+      loadPill.textContent = 'Načítám vrstvy traťové mapy…';
+      const [infraRes, coverRes] = await Promise.all([
+        fetch('./data/praha-beroun/infra.json'),
+        fetch('./data/praha-beroun/cover.json'),
+      ]);
+      const [infra, cover] = (await Promise.all([infraRes.json(), coverRes.json()])) as [InfraData, CoverData];
       railMap.setInfraData(infra);
-      await appendInfraWorldAsync(worldGroup, terrain, infra, physics.lastSample.x, physics.lastSample.z, renderSplines);
-
-      loadPill.textContent = 'Načítám mapová data lesů & obcí…';
-      const coverRes = await fetch('./data/praha-beroun/cover.json');
-      const cover = (await coverRes.json()) as CoverData;
       railMap.setCoverData(cover);
-      await appendCoverWorldAsync(worldGroup, terrain, cover, physics.lastSample.x, physics.lastSample.z, renderSplines);
     } catch (err) {
       console.warn('Background scenery streaming warning:', err);
     } finally {
@@ -562,6 +580,7 @@ async function bootstrap(): Promise<void> {
 
     skyDome.position.copy(camera.position);
     weather.update(paused ? 0 : frameDt, camera.position, physics.velocityWorld);
+    worldStreamer.update(rawDt, camera.position.x, camera.position.z);
     buildingsManager.update(rawDt, camera.position, weather.getEffectiveVisibilityM());
 
     lodAccum += frameDt;

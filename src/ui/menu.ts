@@ -5,6 +5,7 @@ import type { BuildingMode } from '../world/types';
 import type { ParsedMetar } from '../world/metar';
 import type { PerformanceStats } from '../world/terrainMesh';
 import { WEATHER_PRESETS, type WeatherState } from '../world/weather';
+import type { SeasonId } from '../world/terrainShader';
 
 export interface TopBarCallbacks {
   onTrainChange: (id: string) => void;
@@ -14,6 +15,7 @@ export interface TopBarCallbacks {
   onAudioToggle: () => boolean;
   onReset: () => void;
   onWeatherChange: (patch: Partial<WeatherState>) => void;
+  onSeasonChange: (season: SeasonId) => void;
   onLoadLiveMetar: () => Promise<ParsedMetar>;
   onBuildingModeChange: (mode: BuildingMode) => void;
   onMobileToggle: () => boolean;
@@ -56,6 +58,7 @@ export function buildTopBar(
   setTrainValue: (trainId: string) => void;
   setServiceValue: (serviceId: string) => void;
   setTopBarCollapsed: (collapsed: boolean) => void;
+  setSeasonActive: (season: SeasonId) => void;
   updateWeatherLabel: (state: WeatherState, perf?: PerformanceStats) => void;
 } {
   container.innerHTML = `
@@ -189,6 +192,18 @@ export function buildTopBar(
           </div>
         </div>
         <div id="wx-perf-status" class="wx-sub"></div>
+      </div>
+
+      <div class="wx-section">
+        <div class="wx-row">
+          <span><b>Roční období</b></span>
+          <div class="wx-chips">
+            <button class="bar-btn" data-season="spring">Jaro</button>
+            <button class="bar-btn active" data-season="summer">Léto</button>
+            <button class="bar-btn" data-season="autumn">Podzim</button>
+            <button class="bar-btn" data-season="winter">Zima</button>
+          </div>
+        </div>
       </div>
 
       <div class="wx-section">
@@ -348,6 +363,18 @@ export function buildTopBar(
     });
   });
 
+  const seasonBtns = [...weatherModal.querySelectorAll('[data-season]')] as HTMLButtonElement[];
+  const setSeasonActive = (season: SeasonId) => {
+    seasonBtns.forEach((x) => x.classList.toggle('active', x.dataset.season === season));
+  };
+  seasonBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const season = (b.dataset.season as SeasonId) || 'summer';
+      setSeasonActive(season);
+      callbacks.onSeasonChange(season);
+    });
+  });
+
   btnLiveMetar.addEventListener('click', async () => {
     btnLiveMetar.disabled = true;
     wxLiveStatus.textContent = 'Načítám…';
@@ -387,6 +414,7 @@ export function buildTopBar(
       selService.value = serviceId;
     },
     setTopBarCollapsed,
+    setSeasonActive,
     updateWeatherLabel(state: WeatherState, perf?: PerformanceStats) {
       const preset = WEATHER_PRESETS[state.level] ?? WEATHER_PRESETS[0];
       btnWeatherTxt.textContent = `${state.level} · ${formatTime(state.timeHours)}`;

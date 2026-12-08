@@ -42,6 +42,63 @@ function appendStationRibbon(
   }
 }
 
+function createStationSignMaterials(
+  stationName: string,
+  fallbackBlueMat: THREE.Material,
+): THREE.Material[] {
+  if (typeof document === 'undefined') {
+    return [
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+    ];
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return [
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+      fallbackBlueMat,
+    ];
+  }
+
+  // Official Czech SŽ station nameboard styling: deep railway blue + crisp white border + bold white lettering
+  ctx.fillStyle = '#004b93';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#f1f5f9';
+  ctx.lineWidth = 7;
+  ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+
+  // Auto-fit font size for long station names (e.g. "Praha-Smíchov sev. n.")
+  let fontSize = 54;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  while (fontSize > 26) {
+    ctx.font = `700 ${fontSize}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    if (ctx.measureText(stationName).width <= canvas.width - 52) break;
+    fontSize -= 3;
+  }
+  ctx.fillText(stationName, canvas.width / 2, canvas.height / 2 + 2);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const faceMat = new THREE.MeshLambertMaterial({ map: tex });
+
+  // BoxGeometry face order: +X, -X, +Y, -Y, +Z, -Z (sign faces tracks on +X and -X)
+  return [faceMat, faceMat, fallbackBlueMat, fallbackBlueMat, fallbackBlueMat, fallbackBlueMat];
+}
+
 function makeMesh(positions: number[], mat: THREE.Material): THREE.Mesh | null {
   if (positions.length === 0) return null;
   const g = new THREE.BufferGeometry();
@@ -52,10 +109,10 @@ function makeMesh(positions: number[], mat: THREE.Material): THREE.Mesh | null {
 }
 
 /**
- * Textureless low-poly Czech stations & halts along Praha hl.n. – Beroun:
- * - Curved raised concrete platforms (+0.55 m) on both sides of the double track with yellow safety stripes
+ * Low-poly Czech stations & halts along Praha hl.n. – Beroun & Praha–Řepy:
+ * - Curved raised concrete platforms (+0.55 m) on both sides of the track with yellow safety stripes
  * - Modular Czech station buildings (grand arched train shed at Praha hl.n., regional buildings, modern shelters)
- * - Benches, blue station nameboard frames, and night-responsive platform lamps
+ * - Readable blue SŽ station nameboards (CanvasTexture), benches, and night-responsive platform lamps
  */
 export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
   const group = new THREE.Group();
@@ -93,6 +150,7 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
     const s0 = Math.max(15, st.s - halfLen);
     const s1 = Math.min(spline.lengthM - 15, st.s + halfLen);
     const sides: (-1 | 1)[] = single && st.tier === 'halt' ? [1] : [-1, 1];
+    const signMats = createStationSignMaterials(st.name, signBlueMat);
 
     const mid = spline.sample(st.s, 0);
     const yaw = Math.atan2(mid.tx, mid.tz);
@@ -116,7 +174,7 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
         if (yRight) appendStationRibbon(spline, s0, s1, lB - 0.34, lB - 0.08, 0.56, 0.585, yellowPos);
       }
 
-      // Platform lamps & blue Czech station nameboards across all 4 platforms
+      // Platform lamps & readable blue Czech station nameboards across all 4 platforms
       const platCenters = [-17.2, -5.8, 5.8, 17.2];
       const lampStep = 30;
       const numLamps = Math.max(4, Math.floor(st.platformLenM / lampStep));
@@ -134,7 +192,7 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
         for (const lz of [-halfLen * 0.55, 0, halfLen * 0.55]) {
           const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.72, 2.8), signWhiteMat);
           boardFrame.position.set(lx, 2.9, lz);
-          const boardFace = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.58, 2.64), signBlueMat);
+          const boardFace = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.62, 2.7), signMats);
           boardFace.position.set(lx, 2.9, lz);
           stGroup.add(boardFrame, boardFace);
         }
@@ -207,13 +265,13 @@ export function buildStationsWorld(spline: TrackSpline): StationWorldHandle {
       }
     }
 
-    // Blue Czech station nameboards at both ends & middle
+    // Readable blue Czech SŽ station nameboards at both ends & middle
     for (const lz of [-halfLen * 0.55, 0, halfLen * 0.55]) {
       for (const side of sides) {
         const sx = side * (platOuter - 0.45);
         const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.72, 2.8), signWhiteMat);
         boardFrame.position.set(sx, 2.7, lz);
-        const boardFace = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.58, 2.64), signBlueMat);
+        const boardFace = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.62, 2.7), signMats);
         boardFace.position.set(sx, 2.7, lz);
         const leg1 = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.2, 0.1), steelMat);
         leg1.position.set(sx, 1.5, lz - 1.1);

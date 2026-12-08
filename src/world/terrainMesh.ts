@@ -4,103 +4,55 @@ import type { BuildingMode, CoverData, InfraData } from './types';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type { TrackSpline } from '../rail/trackSpline';
 import { appendSmoothRibbon } from './ribbon';
+import {
+  createSmoothTerrainMaterial,
+  createTerrainSeasonUniforms,
+  type TerrainSeasonUniforms,
+} from './terrainShader';
 
 const CHUNK_SIZE_M = 4500;
 const BLDG_CELL_M = 2000;
+const CORRIDOR_BLOCK_CELLS = 22;
+
+// z=12 tile mask covering all of Czechia (tx: 2168..2296, ty: 1352..1480)
+const MASK_TX_MIN = 2168;
+const MASK_TY_MIN = 1352;
+const MASK_SIZE = 128;
+
+export interface BaseTerrainWorldHandle {
+  group: THREE.Group;
+  setDetailTileLoaded(tx: number, ty: number, loaded: boolean): void;
+}
 
 function nextFrameYield(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-const CORRIDOR_BLOCK_CELLS = 22;
-
-function computeNaturalColor(
-  h: number,
-  slope: number,
-  landClass: number,
-  jitter: number,
-  out: THREE.Color,
-): void {
-  const elevT = Math.max(0, Math.min(1, (h - 190) / 260));
-  if (elevT < 0.45) {
-    const t = elevT / 0.45;
-    out.setRGB(
-      0.435 + (0.518 - 0.435) * t,
-      0.588 + (0.624 - 0.588) * t,
-      0.325 + (0.357 - 0.325) * t,
-    );
-  } else {
-    const t = (elevT - 0.45) / 0.55;
-    out.setRGB(
-      0.518 + (0.400 - 0.518) * t,
-      0.624 + (0.502 - 0.624) * t,
-      0.357 + (0.286 - 0.357) * t,
-    );
-  }
-
-  // Baked landcover tint (1=forest, 2=urban, 3=water)
-  if (landClass === 1) {
-    // Forest #3f6a3a
-    out.lerp(TMP_C_FOREST, 0.78);
-  } else if (landClass === 2) {
-    // Urban #a39a8c
-    out.lerp(TMP_C_URBAN, 0.72);
-  } else if (landClass === 3) {
-    // Water #3a78a8
-    out.lerp(TMP_C_WATER, 0.85);
-  }
-
-  // Limestone cliff tones for Český kras / Barrandov / Srbsko canyon slopes
-  if (slope > 0.16 && landClass !== 3) {
-    out.lerp(TMP_C_ROCK, Math.min(0.75, (slope - 0.16) * 2.4));
-  }
-
-  out.r = Math.max(0, Math.min(1, out.r + jitter));
-  out.g = Math.max(0, Math.min(1, out.g + jitter));
-  out.b = Math.max(0, Math.min(1, out.b + jitter * 0.8));
-}
-
-const TMP_C_FOREST = new THREE.Color('#3f6a3a');
-const TMP_C_URBAN = new THREE.Color('#a39a8c');
-const TMP_C_WATER = new THREE.Color('#3a78a8');
-const TMP_C_ROCK = new THREE.Color('#8e897b');
-const TMP_C_EMBANK = new THREE.Color('#7aa257');
-const TMP_C_CUT_SOIL = new THREE.Color('#8a7a5c');
-const TMP_C_FORMATION = new THREE.Color('#6d655a');
-
-function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
+function makeSmoothBaseTerrain(
+  terrain: TerrainQuery,
+  seasonUniforms: TerrainSeasonUniforms,
+  maskTex: THREE.DataTexture,
+): THREE.Mesh {
   const { halfSizeX, halfSizeZ, gridX, gridZ, stepX, stepZ } = terrain.meta;
   const vertCount = gridX * gridZ;
   const positions = new Float32Array(vertCount * 3);
-  const colors = new Float32Array(vertCount * 3);
+  const landWeights = new Float32Array(vertCount * 4);
+  const earthKind = new Float32Array(vertCount * 2);
   const landclass = terrain.landclass;
-  const tmpColor = new THREE.Color();
 
   for (let iz = 0; iz < gridZ; iz++) {
     const z = -halfSizeZ + iz * stepZ;
     for (let ix = 0; ix < gridX; ix++) {
       const x = -halfSizeX + ix * stepX;
       const idx = iz * gridX + ix;
-      const h = terrain.heights[idx];
-
       positions[idx * 3] = x;
-      positions[idx * 3 + 1] = h;
+      positions[idx * 3 + 1] = terrain.heights[idx];
       positions[idx * 3 + 2] = z;
 
-      const hL = terrain.heights[iz * gridX + Math.max(0, ix - 1)];
-      const hR = terrain.heights[iz * gridX + Math.min(gridX - 1, ix + 1)];
-      const hU = terrain.heights[Math.max(0, iz - 1) * gridX + ix];
-      const hD = terrain.heights[Math.min(gridZ - 1, iz + 1) * gridX + ix];
-      const slope = Math.hypot((hR - hL) / (2 * stepX), (hD - hU) / (2 * stepZ));
-
       const lc = landclass ? landclass[idx] : 0;
-      const hash = Math.sin(ix * 12.9898 + iz * 78.233) * 43758.5453;
-      const jitter = (hash - Math.floor(hash) - 0.5) * 0.028;
-
-      computeNaturalColor(h, slope, lc, jitter, tmpColor);
-      colors[idx * 3] = tmpColor.r;
-      colors[idx * 3 + 1] = tmpColor.g;
-      colors[idx * 3 + 2] = tmpColor.b;
+      if (lc === 1) landWeights[idx * 4] = 1;
+      else if (lc === 2) landWeights[idx * 4 + 1] = 1;
+      else if (lc === 3) landWeights[idx * 4 + 2] = 1;
     }
   }
 
@@ -110,7 +62,6 @@ function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
 
   for (let iz = 0; iz < gridZ - 1; iz++) {
     for (let ix = 0; ix < cellsX; ix++) {
-      // Skip coarse cells replaced by the high-resolution conforming corridor mesh
       if (corrLookup && corrLookup[iz * cellsX + ix] >= 0) continue;
       const a = iz * gridX + ix;
       const b = a + 1;
@@ -122,13 +73,23 @@ function makeFlatColoredTerrain(terrain: TerrainQuery): THREE.Mesh {
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.setAttribute('aLandWeights', new THREE.BufferAttribute(landWeights, 4));
+  geom.setAttribute('aEarthKind', new THREE.BufferAttribute(earthKind, 2));
   geom.setIndex(indices);
   geom.computeVertexNormals();
 
-  const mat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    flatShading: true,
+  const mPerLon = 111320 * Math.cos((terrain.meta.originLat * Math.PI) / 180);
+  const mat = createSmoothTerrainMaterial(seasonUniforms, {
+    useCorridorAttrs: true,
+    cutout: {
+      uTileMask: { value: maskTex },
+      uMaskMin: { value: new THREE.Vector2(MASK_TX_MIN, MASK_TY_MIN) },
+      uOriginLon: { value: terrain.meta.originLon },
+      uOriginLat: { value: terrain.meta.originLat },
+      uMPerLon: { value: mPerLon },
+      uMPerLat: { value: 111320 },
+      maskSize: MASK_SIZE,
+    },
   });
 
   return new THREE.Mesh(geom, mat);
@@ -174,8 +135,15 @@ function isInPortalCutout(x: number, z: number, portals: PortalBox[]): boolean {
   return false;
 }
 
-/** High-resolution conforming corridor terrain (~6.7 m step), chunked into 22×22 coarse-cell blocks */
-function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THREE.Group {
+/**
+ * High-resolution conforming corridor terrain (~6.7 m step), smooth-shaded with analytical normals
+ * and the exact same seasonal heatmap shader as the streamed z=12 countryside!
+ */
+function makeCorridorTerrain(
+  terrain: TerrainQuery,
+  splines: TrackSpline[],
+  seasonUniforms: TerrainSeasonUniforms,
+): THREE.Group {
   const group = new THREE.Group();
   const corr = terrain.corridor;
   if (!corr || corr.cellCount === 0) return group;
@@ -188,7 +156,6 @@ function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THR
   const fStepZ = stepZ / sub;
   const portals = collectPortalBoxes(splines);
 
-  // Group corridor cells into spatial blocks for frustum culling
   const blocks = new Map<string, number[]>();
   for (let ci = 0; ci < corr.cellCount; ci++) {
     const ix = corr.cellCoords[ci * 2];
@@ -202,16 +169,14 @@ function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THR
     list.push(ci);
   }
 
-  const mat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    flatShading: true,
-  });
-  const tmpColor = new THREE.Color();
+  const mat = createSmoothTerrainMaterial(seasonUniforms, { useCorridorAttrs: true });
 
   for (const cellIndices of blocks.values()) {
     const numCells = cellIndices.length;
     const positions = new Float32Array(numCells * V * 3);
-    const colors = new Float32Array(numCells * V * 3);
+    const normals = new Float32Array(numCells * V * 3);
+    const landWeights = new Float32Array(numCells * V * 4);
+    const earthKind = new Float32Array(numCells * V * 2);
     const cutoutFlags = new Uint8Array(numCells * V);
     const indices: number[] = [];
 
@@ -224,13 +189,10 @@ function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THR
       const srcBase = ci * V;
       const dstBase = bi * V;
 
-      // 1. Fill vertices, colors, and portal-cutout flags
       for (let lz = 0; lz < S1; lz++) {
         const vz = cellZ0 + lz * fStepZ;
-        const gz = iz * sub + lz;
         for (let lx = 0; lx < S1; lx++) {
           const vx = cellX0 + lx * fStepX;
-          const gx = ix * sub + lx;
           const loc = lz * S1 + lx;
           const h = corr.heights[srcBase + loc];
           const vIdx = dstBase + loc;
@@ -243,52 +205,36 @@ function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THR
             cutoutFlags[vIdx] = 1;
           }
 
-          // Local fine slope for rock vs soil cut coloring
-          const hL = corr.heights[srcBase + lz * S1 + Math.max(0, lx - 1)];
-          const hR = corr.heights[srcBase + lz * S1 + Math.min(sub, lx + 1)];
-          const hU = corr.heights[srcBase + Math.max(0, lz - 1) * S1 + lx];
-          const hD = corr.heights[srcBase + Math.min(sub, lz + 1) * S1 + lx];
-          const dxSpan = (Math.min(sub, lx + 1) - Math.max(0, lx - 1)) * fStepX;
-          const dzSpan = (Math.min(sub, lz + 1) - Math.max(0, lz - 1)) * fStepZ;
-          const slope = Math.hypot((hR - hL) / dxSpan, (hD - hU) / dzSpan);
+          // Smooth analytical normal using unified height sampler across cell borders (zero inter-cell seams!)
+          const hL = terrain.sampleRawHeight(vx - fStepX, vz);
+          const hR = terrain.sampleRawHeight(vx + fStepX, vz);
+          const hU = terrain.sampleRawHeight(vx, vz - fStepZ);
+          const hD = terrain.sampleRawHeight(vx, vz + fStepZ);
+          const dhdx = (hR - hL) / (2 * fStepX);
+          const dhdz = (hD - hU) / (2 * fStepZ);
+          const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
+          normals[vIdx * 3] = -dhdx * invLen;
+          normals[vIdx * 3 + 1] = invLen;
+          normals[vIdx * 3 + 2] = -dhdz * invLen;
 
           const kindByte = corr.kinds[srcBase + loc];
           const earth = kindByte & 0x0f;
           const land = kindByte >> 4;
-          const hash = Math.sin(gx * 12.9898 + gz * 78.233) * 43758.5453;
-          const jitter = (hash - Math.floor(hash) - 0.5) * 0.024;
 
+          // aLandWeights: x=forest, y=urban, z=water, w=formation
           if (earth === 3) {
-            tmpColor.copy(TMP_C_FORMATION);
-            tmpColor.r = Math.max(0, Math.min(1, tmpColor.r + jitter * 0.6));
-            tmpColor.g = Math.max(0, Math.min(1, tmpColor.g + jitter * 0.6));
-            tmpColor.b = Math.max(0, Math.min(1, tmpColor.b + jitter * 0.5));
-          } else if (earth === 1) {
-            tmpColor.copy(TMP_C_EMBANK);
-            tmpColor.r = Math.max(0, Math.min(1, tmpColor.r + jitter));
-            tmpColor.g = Math.max(0, Math.min(1, tmpColor.g + jitter));
-            tmpColor.b = Math.max(0, Math.min(1, tmpColor.b + jitter * 0.8));
-          } else if (earth === 2) {
-            if (slope > 0.72) {
-              tmpColor.copy(TMP_C_ROCK);
-            } else {
-              tmpColor.copy(TMP_C_CUT_SOIL);
-              if (slope > 0.45) tmpColor.lerp(TMP_C_ROCK, (slope - 0.45) / 0.27);
-            }
-            tmpColor.r = Math.max(0, Math.min(1, tmpColor.r + jitter));
-            tmpColor.g = Math.max(0, Math.min(1, tmpColor.g + jitter));
-            tmpColor.b = Math.max(0, Math.min(1, tmpColor.b + jitter * 0.8));
+            landWeights[vIdx * 4 + 3] = 1.0;
           } else {
-            computeNaturalColor(h, slope, land, jitter, tmpColor);
+            if (land === 1) landWeights[vIdx * 4] = 1.0;
+            else if (land === 2) landWeights[vIdx * 4 + 1] = 1.0;
+            else if (land === 3) landWeights[vIdx * 4 + 2] = 1.0;
           }
-
-          colors[vIdx * 3] = tmpColor.r;
-          colors[vIdx * 3 + 1] = tmpColor.g;
-          colors[vIdx * 3 + 2] = tmpColor.b;
+          // aEarthKind: x=fill, y=cut
+          if (earth === 1) earthKind[vIdx * 2] = 1.0;
+          else if (earth === 2) earthKind[vIdx * 2 + 1] = 1.0;
         }
       }
 
-      // 2. Emit adaptive-diagonal triangles matching triInterp()
       for (let lz = 0; lz < sub; lz++) {
         for (let lx = 0; lx < sub; lx++) {
           const a = dstBase + lz * S1 + lx;
@@ -323,9 +269,10 @@ function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THR
     if (indices.length === 0) continue;
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geom.setAttribute('aLandWeights', new THREE.BufferAttribute(landWeights, 4));
+    geom.setAttribute('aEarthKind', new THREE.BufferAttribute(earthKind, 2));
     geom.setIndex(indices);
-    geom.computeVertexNormals();
     geom.computeBoundingSphere();
     group.add(new THREE.Mesh(geom, mat));
   }
@@ -334,11 +281,15 @@ function makeCorridorTerrain(terrain: TerrainQuery, splines: TrackSpline[]): THR
 }
 
 /**
- * Cleanly stitches the terrain cutout around every tunnel portal:
- * - Apron: approach cutting floor & side slopes extruded from u=-10 to the portal face (u=0)
- * - Cap: hillside roof above the tunnel portal sloping from u=+11 down to the portal parapet (u=-1)
+ * Cleanly stitches the terrain cutout around every tunnel portal using the same seasonal shader:
+ * - Apron: approach cutting floor & side slopes extruded from u=-13 to the portal face (u=+0.5)
+ * - Cap: hillside roof above the tunnel portal sloping from u=+13 down to the portal parapet (u=-0.5)
  */
-function buildTunnelPortalTransitions(terrain: TerrainQuery, splines: TrackSpline[]): THREE.Group {
+function buildTunnelPortalTransitions(
+  terrain: TerrainQuery,
+  splines: TrackSpline[],
+  seasonUniforms: TerrainSeasonUniforms,
+): THREE.Group {
   const group = new THREE.Group();
   const portals = collectPortalBoxes(splines);
   if (portals.length === 0) return group;
@@ -361,7 +312,6 @@ function buildTunnelPortalTransitions(terrain: TerrainQuery, splines: TrackSplin
   const dCap = [-15, -11.5, -8, -4.5, 0, 4.5, 8, 11.5, 15];
 
   for (const p of portals) {
-    // 1. Approach apron (u = -13 .. +0.5)
     const u0 = -13;
     const u1 = 0.5;
     const row0: [number, number, number][] = [];
@@ -386,7 +336,6 @@ function buildTunnelPortalTransitions(terrain: TerrainQuery, splines: TrackSplin
       pushQuad(apronPos, a0, a1, a2, b0, b1, b2, c0, c1, c2, d0, d1, d2);
     }
 
-    // 2. Hillside roof cap above portal (u = -0.5 .. +13.0)
     const cu0 = -0.5;
     const cu1 = 13.0;
     const cap0: [number, number, number][] = [];
@@ -417,14 +366,11 @@ function buildTunnelPortalTransitions(terrain: TerrainQuery, splines: TrackSplin
 
   const apronMat = new THREE.MeshLambertMaterial({
     color: '#7c705b',
-    flatShading: true,
+    flatShading: false,
     side: THREE.DoubleSide,
   });
-  const capMat = new THREE.MeshLambertMaterial({
-    color: '#5a7846',
-    flatShading: true,
-    side: THREE.DoubleSide,
-  });
+  const capMat = createSmoothTerrainMaterial(seasonUniforms);
+  capMat.side = THREE.DoubleSide;
 
   const apronMesh = makeChunkMesh(apronPos, apronMat);
   if (apronMesh) group.add(apronMesh);
@@ -590,17 +536,44 @@ function buildCorridorLandmarks(terrain: TerrainQuery): THREE.Group {
   return group;
 }
 
-/** Phase 1 (instant): coarse + fine conforming corridor terrain meshes, portal transitions & landmarks */
+/** Phase 1 (instant): smooth seasonal base + conforming corridor terrain meshes, portal transitions & landmarks */
 export function buildBaseTerrainWorld(
   terrain: TerrainQuery,
   splines: TrackSpline[] = [],
-): THREE.Group {
+  seasonUniforms?: TerrainSeasonUniforms,
+): BaseTerrainWorldHandle {
+  const uniforms = seasonUniforms ?? createTerrainSeasonUniforms('summer');
+
+  const maskBytes = new Uint8Array(MASK_SIZE * MASK_SIZE * 4);
+  const maskTex = new THREE.DataTexture(maskBytes, MASK_SIZE, MASK_SIZE, THREE.RGBAFormat);
+  maskTex.minFilter = THREE.NearestFilter;
+  maskTex.magFilter = THREE.NearestFilter;
+  maskTex.wrapS = THREE.ClampToEdgeWrapping;
+  maskTex.wrapT = THREE.ClampToEdgeWrapping;
+  maskTex.generateMipmaps = false;
+  maskTex.flipY = false;
+  maskTex.needsUpdate = true;
+
   const world = new THREE.Group();
-  world.add(makeFlatColoredTerrain(terrain));
-  world.add(makeCorridorTerrain(terrain, splines));
-  world.add(buildTunnelPortalTransitions(terrain, splines));
+  world.add(makeSmoothBaseTerrain(terrain, uniforms, maskTex));
+  world.add(makeCorridorTerrain(terrain, splines, uniforms));
+  world.add(buildTunnelPortalTransitions(terrain, splines, uniforms));
   world.add(buildCorridorLandmarks(terrain));
-  return world;
+
+  return {
+    group: world,
+    setDetailTileLoaded(tx: number, ty: number, loaded: boolean) {
+      const lx = tx - MASK_TX_MIN;
+      const ly = ty - MASK_TY_MIN;
+      if (lx < 0 || lx >= MASK_SIZE || ly < 0 || ly >= MASK_SIZE) return;
+      const idx = (ly * MASK_SIZE + lx) * 4;
+      const val = loaded ? 255 : 0;
+      if (maskBytes[idx] === val) return;
+      maskBytes[idx] = val;
+      maskBytes[idx + 3] = 255;
+      maskTex.needsUpdate = true;
+    },
+  };
 }
 
 /** Phase 2: time-sliced water (Vltava & Berounka), roads, and branch railways */
