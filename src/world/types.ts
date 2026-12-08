@@ -129,3 +129,25 @@ export interface RouteData {
   retainingWalls?: RetainingWallSpan[];
   noiseBarriers?: NoiseBarrierSpan[];
 }
+
+export interface DetailedYardTrack {
+  /** Flat [x, y, z, ...] world coordinates along the track centerline */
+  p: number[];
+  /** 1 if on a bridge/viaduct */
+  b?: 1;
+}
+
+export interface DetailedYardSwitch {
+  x: number;
+  y: number;
+  z: number;
+  tx: number;
+  tz: number;
+  s: -1 | 1;
+}
+
+export interface DetailedYardData {
+  tracks: DetailedYardTrack[];
+  switches: DetailedYardSwitch[];
+}
+

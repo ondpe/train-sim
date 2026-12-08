@@ -29,6 +29,7 @@ import {
   solveCorridor,
   makeUnifiedSampler,
 } from './lib/conform.mjs';
+import { buildDetailedYardNetwork } from './lib/yardBuilder.mjs';
 
 const OUT_DIR = path.resolve('public/data/praha-beroun');
 const CACHE_DIR = path.resolve('.cache/tiles');
@@ -1223,6 +1224,7 @@ async function main() {
   console.log(`Downloading ${railTileCoords.length} OpenFreeMap z=${MVT_ZOOM} corridor tiles...`);
 
   const railSegments = [];
+  const allRawRails = [];
   const water = [];
   const waterways = [];
   const roads = [];
@@ -1246,6 +1248,10 @@ async function main() {
             if (!line || line.length < 2) continue;
             const pts = line.map((pt) => latLonToXZ(...tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, MVT_ZOOM)));
             if (isMainCandidate) railSegments.push({ pts, brunnel });
+            if (brunnel !== 'tunnel') {
+              const fine = simplifyDP(pts, 0.45);
+              if (fine.length >= 2) allRawRails.push({ pts: fine, brunnel, svc: svc || 'main' });
+            }
             if (brunnel === 'tunnel') continue;
             const simp = simplifyDP(pts, 4);
             if (simp.length >= 2) {
@@ -1510,11 +1516,35 @@ async function main() {
   const landCoarse = new Uint8Array(GRID_X * GRID_Z);
   for (let iz = 0; iz < GRID_Z; iz++) for (let ix = 0; ix < GRID_X; ix++) landCoarse[iz * GRID_X + ix] = landFine[iz * SUB * FX + ix * SUB];
 
-  // 8. Solve the conforming corridor terrain for the WHOLE shared network at once
-  console.log('Solving conforming corridor terrain (shared trunk + branch)...');
+  // 7b. Extract detailed real-OSM yard tracks, parallel station tracks, branches & turnouts
+  const prePortals = [];
+  for (const pts of [trunkPts, branchPts]) {
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].st === 't' && (i === 0 || pts[i - 1].st !== 't')) prePortals.push([pts[i].x, pts[i].z]);
+      if (pts[i].st === 't' && (i === pts.length - 1 || pts[i + 1].st !== 't')) prePortals.push([pts[i].x, pts[i].z]);
+    }
+  }
+  const nearPortalPre = (x, z, rad = 22) => prePortals.some(([px, pz]) => (x - px) ** 2 + (z - pz) ** 2 < rad * rad);
+
+  console.log(`Extracting real-OSM detailed yard tracks & switches from ${allRawRails.length} raw rail segments...`);
+  const yardNet = buildDetailedYardNetwork({
+    rawRails: allRawRails,
+    trunkPts,
+    branchPts,
+    trunkStations,
+    branchStations,
+    natural,
+    nearTunnelPortal: nearPortalPre,
+  });
+  console.log(
+    `  Detailed OSM yards: ${yardNet.tracks.length} continuous tracks, ${yardNet.switches.length} real switches, ${yardNet.corridorConstraints.length} grading constraints`,
+  );
+
+  // 8. Solve the conforming corridor terrain for the WHOLE shared network + real OSM station yards
+  console.log('Solving conforming corridor terrain (shared trunk + branch + real OSM yards)...');
   const t0 = Date.now();
   const solved = solveCorridor({
-    tracks: [trunkSamples, branchSamples],
+    tracks: [trunkSamples, branchSamples, ...yardNet.corridorConstraints],
     underpasses: [...tr1.underpasses, ...tr2.underpasses],
     grid: gridInfo,
     natural,
@@ -1862,6 +1892,10 @@ async function main() {
   );
   await fs.writeFile(path.join(OUT_DIR, 'route.json'), JSON.stringify(berounRoute));
   await fs.writeFile(path.join(OUT_DIR, 'route-repy.json'), JSON.stringify({ ...repyRoute, branch: branchRender }));
+  await fs.writeFile(
+    path.join(OUT_DIR, 'yard-tracks.json'),
+    JSON.stringify({ tracks: yardNet.tracks, switches: yardNet.switches }),
+  );
   await fs.writeFile(path.join(OUT_DIR, 'infra.json'), JSON.stringify({ water, waterways, roads: cleanRoads }));
   await fs.writeFile(path.join(OUT_DIR, 'cover.json'), JSON.stringify({ forest, urban }));
   await fs.writeFile(path.join(OUT_DIR, 'buildings.bin'), bldgRawBuf);

@@ -135,6 +135,7 @@ export function buildTopBar(
         <div><b>U / L</b></div><div>Sběrač (pantograf) / Reflektory</div>
         <div><b>R</b></div><div>Změna směru jízdy (jen při stání)</div>
         <div><b>C</b></div><div>Přepnout kameru (Kabina / Venkovní / Traťová)</div>
+        <div><b>Pravé tlač. myši</b></div><div>Rozhlížení v kabině i venku (dvojklik / střední tlač. = vycentrovat)</div>
         <div><b>Myš / A / D</b></div><div>Otáčení a zoom venkovní kamery</div>
         <div><b>T</b></div><div>Přeskočit čekání na plánovaný odjezd ve stanici</div>
         <div><b>N</b></div><div>Traťová mapa (klik na stanici přesune vlak)</div>

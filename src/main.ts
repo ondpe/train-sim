@@ -33,15 +33,15 @@ import {
 } from './world/terrainShader';
 import { RailWorldStreamer } from './world/railWorldStreamer';
 import {
+  buildDetailedYardTracksWorld,
   buildJunctionWorld,
-  buildNetworkTurnoutsAndBranches,
   buildPrahaHlnYard,
   buildTrackWorld,
   type TrackWorldHandle,
 } from './world/trackMesh';
 import { TrainVisualModel } from './world/trainMesh';
 import { WeatherSystem } from './world/weather';
-import type { CoverData, InfraData, RegionMetadata, RouteData } from './world/types';
+import type { CoverData, DetailedYardData, InfraData, RegionMetadata, RouteData } from './world/types';
 
 const TRAIN_LIST: TrainSpec[] = [
   regioPanter640Json as TrainSpec,
@@ -54,25 +54,28 @@ async function loadCoreCorridorData(): Promise<{
   elevBuffer: ArrayBuffer;
   corridorBuffer: ArrayBuffer | null;
   landclassBuffer: ArrayBuffer | null;
+  yardData: DetailedYardData | null;
   routes: RouteData[];
 }> {
-  const [metaRes, elevRes, corrRes, landRes, routeBerounRes, routeRepyRes] = await Promise.all([
+  const [metaRes, elevRes, corrRes, landRes, yardRes, routeBerounRes, routeRepyRes] = await Promise.all([
     fetch('./data/praha-beroun/metadata.json'),
     fetch('./data/praha-beroun/elevation.bin'),
     fetch('./data/praha-beroun/corridor.bin'),
     fetch('./data/praha-beroun/landclass.bin'),
+    fetch('./data/praha-beroun/yard-tracks.json'),
     fetch('./data/praha-beroun/route.json'),
     fetch('./data/praha-beroun/route-repy.json'),
   ]);
-  const [meta, elevBuffer, corridorBuffer, landclassBuffer, routeBeroun, routeRepy] = await Promise.all([
+  const [meta, elevBuffer, corridorBuffer, landclassBuffer, yardData, routeBeroun, routeRepy] = await Promise.all([
     metaRes.json() as Promise<RegionMetadata>,
     elevRes.arrayBuffer(),
     corrRes.ok ? corrRes.arrayBuffer() : Promise.resolve(null),
     landRes.ok ? landRes.arrayBuffer() : Promise.resolve(null),
+    yardRes.ok ? (yardRes.json() as Promise<DetailedYardData>) : Promise.resolve(null),
     routeBerounRes.json() as Promise<RouteData>,
     routeRepyRes.json() as Promise<RouteData>,
   ]);
-  return { meta, elevBuffer, corridorBuffer, landclassBuffer, routes: [routeBeroun, routeRepy] };
+  return { meta, elevBuffer, corridorBuffer, landclassBuffer, yardData, routes: [routeBeroun, routeRepy] };
 }
 
 async function bootstrap(): Promise<void> {
@@ -93,8 +96,8 @@ async function bootstrap(): Promise<void> {
   loadPill.textContent = 'Načítám sdílený svět Praha–Beroun & Praha–Řepy…';
   document.body.appendChild(loadPill);
 
-  // PHASE 1: Unified conforming corridor terrain + shared trunk/branch railway network
-  const { meta, elevBuffer, corridorBuffer, landclassBuffer, routes } = await loadCoreCorridorData();
+  // PHASE 1: Unified conforming corridor terrain + shared trunk/branch railway network + real OSM yards
+  const { meta, elevBuffer, corridorBuffer, landclassBuffer, yardData, routes } = await loadCoreCorridorData();
   const terrain = new TerrainQuery(meta, elevBuffer, corridorBuffer, landclassBuffer);
   const routeMap = new Map<string, RouteData>(routes.map((r) => [r.id, r]));
   const services = buildServicePresets(routes);
@@ -134,7 +137,7 @@ async function bootstrap(): Promise<void> {
   const weather = new WeatherSystem(scene, fog, sunLight, hemiLight, skyGeo, baseSkyRadius);
   if (isTouch) weather.setMaxVisibilityKm(12);
 
-  // Build ONE shared railway world: Line 171 double-track trunk + Line 122 single-track branch + 3D turnout
+  // Build ONE shared railway world: Line 171 double-track trunk + Line 122 single-track branch + 3D turnout + real OSM yards
   const trunkRoute = routes[0];
   const repyRoute = routes[1];
   const trunkSpline = new TrackSpline(trunkRoute);
@@ -153,22 +156,25 @@ async function bootstrap(): Promise<void> {
   const stationWorlds: StationWorldHandle[] = [];
   const sceneryWorlds: SceneryWorldHandle[] = [];
 
-  // Trunk (Line 171): double-track, electrified, expanded 6-track Praha hl.n. yard, real-world turnouts & branches
+  // Trunk (Line 171): double-track, electrified, expanded Praha hl.n. hall yard + full real-OSM yard/switch network
   const trunkTrack = buildTrackWorld(trunkSpline);
   const prahaYard = buildPrahaHlnYard(trunkSpline);
-  const networkBranches = buildNetworkTurnoutsAndBranches(trunkSpline, terrain);
   const trunkCatenary = buildCatenaryWorld(trunkSpline);
   const trunkStations = buildStationsWorld(trunkSpline);
   const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true });
   scene.add(
     trunkTrack.group,
     prahaYard,
-    networkBranches,
     trunkCatenary.group,
     trunkStations.group,
     trunkScenery.group,
   );
   trackWorlds.push(trunkTrack);
+  if (yardData) {
+    const detailedYards = buildDetailedYardTracksWorld(yardData);
+    scene.add(detailedYards.group);
+    trackWorlds.push(detailedYards);
+  }
   catenaryWorlds.push(trunkCatenary);
   stationWorlds.push(trunkStations);
   sceneryWorlds.push(trunkScenery);
@@ -426,6 +432,10 @@ async function bootstrap(): Promise<void> {
     setSeason(season: SeasonId) {
       setSeason(season);
     },
+    setCabLook(yaw: number, pitch = 0) {
+      controls.cabYaw = yaw;
+      controls.cabPitch = pitch;
+    },
     setMobileMode(on: boolean, showWelcome = false) {
       mobileCtrl.setEnabled(on, showWelcome);
     },
@@ -497,6 +507,8 @@ async function bootstrap(): Promise<void> {
   let lodAccum = 0;
   const eyePos = new THREE.Vector3();
   const eyeQuat = new THREE.Quaternion();
+  const cabLookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const cabLookQuat = new THREE.Quaternion();
   const lookTarget = new THREE.Vector3();
 
   function frame(now: number): void {
@@ -547,6 +559,11 @@ async function bootstrap(): Promise<void> {
     // Camera positioning by active camera mode
     if (cameraMode === 'cab') {
       physics.getCabEyePose(eyePos, eyeQuat);
+      if (Math.abs(controls.cabYaw) > 1e-4 || Math.abs(controls.cabPitch) > 1e-4) {
+        cabLookEuler.set(controls.cabPitch, controls.cabYaw, 0, 'YXZ');
+        cabLookQuat.setFromEuler(cabLookEuler);
+        eyeQuat.multiply(cabLookQuat);
+      }
       camera.position.copy(eyePos);
       camera.quaternion.copy(eyeQuat);
     } else if (cameraMode === 'orbit') {

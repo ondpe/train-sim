@@ -38,12 +38,18 @@ export class TrainControls {
   orbitPitch = 0.24;
   orbitDist = 34;
 
+  /** Cab look-around angular offsets controlled by right-mouse drag */
+  cabYaw = 0;
+  cabPitch = 0;
+
   private readonly keys = new Set<string>();
   private readonly targetEl: HTMLElement;
   private readonly callbacks: TrainControlCallbacks;
-  private dragging = false;
+  private dragButton: -1 | 0 | 2 = -1;
   private lastMouseX = 0;
   private lastMouseY = 0;
+  private lastRmbDownMs = 0;
+  private rmbMovedPx = 0;
   private currentSpeedKmh = 0;
   private currentLineLimitKmh = 100;
 
@@ -51,6 +57,11 @@ export class TrainControls {
     this.targetEl = targetEl;
     this.callbacks = callbacks;
     this.bindEvents();
+  }
+
+  resetCabLook(): void {
+    this.cabYaw = 0;
+    this.cabPitch = 0;
   }
 
   resetForService(doorsOpen = true): void {
@@ -65,6 +76,7 @@ export class TrainControls {
     this.state.horn = false;
     this.state.arrEnabled = false;
     this.state.arrTargetKmh = 80;
+    this.resetCabLook();
   }
 
   /** Set discrete controller notch in [-4..+4]; notch 0 locks & holds current speed */
@@ -136,23 +148,50 @@ export class TrainControls {
   }
 
   private bindEvents(): void {
+    this.targetEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
     this.targetEl.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      this.dragging = true;
+      if (e.button === 1) {
+        e.preventDefault();
+        this.resetCabLook();
+        return;
+      }
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) {
+        e.preventDefault();
+        const now = performance.now();
+        if (now - this.lastRmbDownMs < 320 && this.rmbMovedPx < 6) {
+          this.resetCabLook();
+        }
+        this.lastRmbDownMs = now;
+        this.rmbMovedPx = 0;
+      }
+      this.dragButton = e.button as 0 | 2;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
     });
     window.addEventListener('mousemove', (e) => {
-      if (!this.dragging) return;
+      if (this.dragButton === -1) return;
       const dx = e.clientX - this.lastMouseX;
       const dy = e.clientY - this.lastMouseY;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
-      this.orbitYaw -= dx * 0.0065;
-      this.orbitPitch = Math.max(0.05, Math.min(1.25, this.orbitPitch + dy * 0.0055));
+
+      if (this.dragButton === 2) {
+        this.rmbMovedPx += Math.hypot(dx, dy);
+        // Right-mouse drag rotates cab look-around AND external orbit camera
+        this.cabYaw = Math.max(-1.85, Math.min(1.85, this.cabYaw - dx * 0.0055));
+        this.cabPitch = Math.max(-0.55, Math.min(0.65, this.cabPitch - dy * 0.0045));
+        this.orbitYaw -= dx * 0.0065;
+        this.orbitPitch = Math.max(0.05, Math.min(1.25, this.orbitPitch + dy * 0.0055));
+      } else {
+        this.orbitYaw -= dx * 0.0065;
+        this.orbitPitch = Math.max(0.05, Math.min(1.25, this.orbitPitch + dy * 0.0055));
+      }
     });
     window.addEventListener('mouseup', () => {
-      this.dragging = false;
+      this.dragButton = -1;
     });
     this.targetEl.addEventListener(
       'wheel',
@@ -298,7 +337,7 @@ export class TrainControls {
     window.addEventListener('blur', () => {
       this.keys.clear();
       this.state.horn = false;
-      this.dragging = false;
+      this.dragButton = -1;
     });
   }
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../rail/trackSpline';
 import type { TerrainQuery } from '../physics/terrainQuery';
+import type { DetailedYardData } from './types';
 
 export interface TrackWorldHandle {
   group: THREE.Group;
@@ -1423,3 +1424,227 @@ export function buildNetworkTurnoutsAndBranches(
 
   return group;
 }
+
+/**
+ * Renders the full precomputed real-OSM corridor yard, siding, branch, and switch network
+ * (`yard-tracks.json`) with ballast beds, twin 1435 mm steel rails, bridge decks,
+ * distance-LOD instanced sleepers, and instanced Czech switch stands + lanterns at all real turnouts.
+ */
+export function buildDetailedYardTracksWorld(yardData: DetailedYardData): TrackWorldHandle {
+  const group = new THREE.Group();
+  const sleeperChunks: SleeperChunk[] = [];
+
+  const ballastMat = new THREE.MeshLambertMaterial({
+    color: '#5b544c',
+    flatShading: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  const railMat = new THREE.MeshPhongMaterial({
+    color: '#c2ccd6',
+    specular: new THREE.Color('#ffffff'),
+    shininess: 65,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const bridgeMat = new THREE.MeshLambertMaterial({
+    color: '#8b929a',
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  const sleeperMat = new THREE.MeshLambertMaterial({ color: '#84827b', flatShading: true });
+
+  const ballastProfile: [number, number][] = [
+    [-2.45, -0.58],
+    [-1.6, -0.15],
+    [1.6, -0.15],
+    [2.45, -0.58],
+  ];
+  const bridgeProfile: [number, number][] = [
+    [-2.55, -1.15],
+    [-2.55, 0.45],
+    [-2.15, 0.45],
+    [-2.15, -0.22],
+    [2.15, -0.22],
+    [2.15, 0.45],
+    [2.55, 0.45],
+    [2.55, -1.15],
+  ];
+  const railProfileL: [number, number][] = [
+    [-RAIL_HALF_GAUGE - 0.055, -0.16],
+    [-RAIL_HALF_GAUGE - 0.045, 0.0],
+    [-RAIL_HALF_GAUGE + 0.045, 0.0],
+    [-RAIL_HALF_GAUGE + 0.055, -0.16],
+  ];
+  const railProfileR: [number, number][] = [
+    [RAIL_HALF_GAUGE - 0.055, -0.16],
+    [RAIL_HALF_GAUGE - 0.045, 0.0],
+    [RAIL_HALF_GAUGE + 0.045, 0.0],
+    [RAIL_HALF_GAUGE + 0.055, -0.16],
+  ];
+
+  const balPos: number[] = [];
+  const railPos: number[] = [];
+  const brPos: number[] = [];
+
+  interface SleeperXF {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+  }
+  const sleeperBuckets = new Map<string, SleeperXF[]>();
+  const SLEEPER_CELL = 1000;
+  const SLEEPER_STEP = 0.95;
+
+  for (const tr of yardData.tracks) {
+    const p = tr.p;
+    const n = Math.floor(p.length / 3);
+    if (n < 2) continue;
+
+    const frames: { x: number; y: number; z: number; rx: number; rz: number }[] = [];
+    for (let i = 0; i < n; i++) {
+      const x = p[i * 3];
+      const y = p[i * 3 + 1];
+      const z = p[i * 3 + 2];
+      const i0 = Math.max(0, i - 1);
+      const i1 = Math.min(n - 1, i + 1);
+      const dx = p[i1 * 3] - p[i0 * 3];
+      const dz = p[i1 * 3 + 2] - p[i0 * 3 + 2];
+      const l = Math.hypot(dx, dz) || 1;
+      frames.push({ x, y, z, rx: -dz / l, rz: dx / l });
+    }
+
+    if (tr.b) {
+      appendExtrudedProfile(frames, bridgeProfile, brPos);
+    } else {
+      appendExtrudedProfile(frames, ballastProfile, balPos);
+    }
+    appendExtrudedProfile(frames, railProfileL, railPos);
+    appendExtrudedProfile(frames, railProfileR, railPos);
+
+    // Distance-LOD sleepers along each real OSM track
+    let accum = 0.4;
+    for (let i = 0; i < n - 1; i++) {
+      const ax = p[i * 3], ay = p[i * 3 + 1], az = p[i * 3 + 2];
+      const bx = p[(i + 1) * 3], by = p[(i + 1) * 3 + 1], bz = p[(i + 1) * 3 + 2];
+      const dx = bx - ax, dy = by - ay, dz = bz - az;
+      const hLen = Math.hypot(dx, dz);
+      if (hLen < 0.05) continue;
+      const yaw = Math.atan2(dx, dz);
+      const pitch = -Math.atan2(dy, hLen);
+
+      let d = SLEEPER_STEP - accum;
+      while (d <= hLen) {
+        const t = d / hLen;
+        const sx = ax + dx * t;
+        const sy = ay + dy * t - 0.14;
+        const sz = az + dz * t;
+        const key = `${Math.floor(sx / SLEEPER_CELL)}_${Math.floor(sz / SLEEPER_CELL)}`;
+        let arr = sleeperBuckets.get(key);
+        if (!arr) {
+          arr = [];
+          sleeperBuckets.set(key, arr);
+        }
+        arr.push({ x: sx, y: sy, z: sz, yaw, pitch });
+        d += SLEEPER_STEP;
+      }
+      accum = hLen - (d - SLEEPER_STEP);
+    }
+  }
+
+  const mBal = makeMesh(balPos, ballastMat);
+  const mRail = makeMesh(railPos, railMat);
+  const mBr = makeMesh(brPos, bridgeMat);
+  if (mBal) group.add(mBal);
+  if (mRail) group.add(mRail);
+  if (mBr) group.add(mBr);
+
+  const sleeperGeo = new THREE.BoxGeometry(2.45, 0.13, 0.23);
+  const dummy = new THREE.Object3D();
+  for (const [key, list] of sleeperBuckets.entries()) {
+    if (list.length === 0) continue;
+    const [gx, gz] = key.split('_').map(Number);
+    const mesh = new THREE.InstancedMesh(sleeperGeo, sleeperMat, list.length);
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.set(t.pitch, t.yaw, 0, 'YXZ');
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.frustumCulled = false;
+    group.add(mesh);
+    sleeperChunks.push({
+      cx: (gx + 0.5) * SLEEPER_CELL,
+      cz: (gz + 0.5) * SLEEPER_CELL,
+      mesh,
+    });
+  }
+
+  // Instanced Czech switch stands (přestavník + bílo-černé výhybkové těleso) at all real OSM switches
+  if (yardData.switches.length > 0) {
+    const nSw = yardData.switches.length;
+    const standMat = new THREE.MeshLambertMaterial({ color: '#3b424c', flatShading: true });
+    const whiteMat = new THREE.MeshLambertMaterial({ color: '#f1f5f9', flatShading: true });
+    const blackMat = new THREE.MeshLambertMaterial({ color: '#111827', flatShading: true });
+
+    const boxMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.62, 0.24, 0.42), standMat, nSw);
+    const postMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.04, 0.95, 5), standMat, nSw);
+    const lanternMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), whiteMat, nSw);
+    const capMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.36, 0.1, 0.36), blackMat, nSw);
+
+    for (let i = 0; i < nSw; i++) {
+      const sw = yardData.switches[i];
+      const rx = -sw.tz;
+      const rz = sw.tx;
+      const off = sw.s * 2.1;
+      const sx = sw.x + rx * off;
+      const sz = sw.z + rz * off;
+      const yaw = Math.atan2(sw.tx, sw.tz);
+
+      dummy.rotation.set(0, yaw, 0);
+      dummy.scale.set(1, 1, 1);
+
+      dummy.position.set(sx, sw.y - 0.14, sz);
+      dummy.updateMatrix();
+      boxMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(sx, sw.y + 0.35, sz);
+      dummy.updateMatrix();
+      postMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(sx, sw.y + 0.9, sz);
+      dummy.updateMatrix();
+      lanternMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(sx, sw.y + 1.1, sz);
+      dummy.updateMatrix();
+      capMesh.setMatrixAt(i, dummy.matrix);
+    }
+
+    boxMesh.instanceMatrix.needsUpdate = true;
+    postMesh.instanceMatrix.needsUpdate = true;
+    lanternMesh.instanceMatrix.needsUpdate = true;
+    capMesh.instanceMatrix.needsUpdate = true;
+    group.add(boxMesh, postMesh, lanternMesh, capMesh);
+  }
+
+  return {
+    group,
+    updateLod(camPos: THREE.Vector3) {
+      for (let i = 0; i < sleeperChunks.length; i++) {
+        const ch = sleeperChunks[i];
+        const dx = camPos.x - ch.cx;
+        const dz = camPos.z - ch.cz;
+        ch.mesh.visible = dx * dx + dz * dz < 1150 * 1150;
+      }
+    },
+  };
+}
+
