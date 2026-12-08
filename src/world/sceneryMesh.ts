@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { TrackSpline } from '../rail/trackSpline';
 import type { TerrainQuery } from '../physics/terrainQuery';
 import type { SignalAspect } from '../rail/timetable';
+import type { DetailedYardData } from './types';
 
 export interface SignalsWorldHandle {
   group: THREE.Group;
@@ -19,6 +20,67 @@ export interface SceneryWorldOptions {
   skipSignals?: boolean;
   /** Skip trees within the first N meters (e.g. near a junction switch on a branch) */
   skipStartTreesM?: number;
+  /** Unified OSM railway graph tracks so signs, km posts & signals always stand outside all parallel rails */
+  yardData?: DetailedYardData | null;
+}
+
+function buildTrackProximityGrid(yardData?: DetailedYardData | null): Map<number, number[]> {
+  const grid = new Map<number, number[]>();
+  if (!yardData) return grid;
+  const CELL = 40;
+  for (const tr of yardData.tracks) {
+    const p = tr.p;
+    for (let i = 0; i < p.length; i += 3) {
+      const x = p[i];
+      const z = p[i + 2];
+      const k = Math.floor(x / CELL) * 100003 + Math.floor(z / CELL);
+      let arr = grid.get(k);
+      if (!arr) {
+        arr = [];
+        grid.set(k, arr);
+      }
+      arr.push(x, z);
+    }
+  }
+  return grid;
+}
+
+/** Return lateral offset strictly OUTSIDE all parallel tracks on the requested side (-1 left, +1 right). */
+function getOuterLateralOffset(
+  grid: Map<number, number[]>,
+  x: number,
+  z: number,
+  tx: number,
+  tz: number,
+  rx: number,
+  rz: number,
+  side: -1 | 1,
+  clearanceM: number,
+): number {
+  let minLat = 0;
+  let maxLat = 0;
+  if (grid.size > 0) {
+    const CELL = 40;
+    const gx0 = Math.floor(x / CELL);
+    const gz0 = Math.floor(z / CELL);
+    for (let gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+      for (let gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+        const arr = grid.get(gx * 100003 + gz);
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i += 2) {
+          const dx = arr[i] - x;
+          const dz = arr[i + 1] - z;
+          const along = dx * tx + dz * tz;
+          if (Math.abs(along) > 12) continue;
+          const lat = dx * rx + dz * rz;
+          if (Math.abs(lat) > 14.5) continue;
+          if (lat < minLat) minLat = lat;
+          if (lat > maxLat) maxLat = lat;
+        }
+      }
+    }
+  }
+  return side === 1 ? maxLat + clearanceM : minLat - clearanceM;
 }
 
 interface SignalUnit {
@@ -166,9 +228,13 @@ function createCzechSpeedSign(
  * Kept separate from static scenery so a shared multi-line world can toggle per-route
  * timetable signals cleanly without rebuilding tracks or terrain.
  */
-export function buildSignalsWorld(spline: TrackSpline): SignalsWorldHandle {
+export function buildSignalsWorld(
+  spline: TrackSpline,
+  yardData?: DetailedYardData | null,
+): SignalsWorldHandle {
   const group = new THREE.Group();
   const signalUnits: SignalUnit[] = [];
+  const trackGrid = buildTrackProximityGrid(yardData);
 
   const mastGreyMat = new THREE.MeshLambertMaterial({ color: '#64707c', flatShading: true });
   const mastRedMat = new THREE.MeshLambertMaterial({ color: '#d93829', flatShading: true });
@@ -178,8 +244,19 @@ export function buildSignalsWorld(spline: TrackSpline): SignalsWorldHandle {
 
   for (const sig of spline.route.signals) {
     const trackLat = spline.laneOffset(sig.trackIndex, sig.s);
-    const sigLat = trackLat + sig.dir * 2.55;
-    const smp = spline.sample(sig.s, sigLat);
+    const base = spline.sample(sig.s, trackLat);
+    const outerOffset = getOuterLateralOffset(
+      trackGrid,
+      base.x,
+      base.z,
+      base.tx,
+      base.tz,
+      base.rx,
+      base.rz,
+      sig.dir,
+      2.55,
+    );
+    const smp = spline.sample(sig.s, trackLat + outerOffset);
     const yaw = Math.atan2(-smp.tx * sig.dir, -smp.tz * sig.dir);
 
     const sigGroup = new THREE.Group();
@@ -261,8 +338,10 @@ export function buildSceneryWorld(
   const headBlackMat = new THREE.MeshLambertMaterial({ color: '#181d23', flatShading: true });
   const yellowSignMat = new THREE.MeshLambertMaterial({ color: '#facc15', flatShading: true });
 
+  const trackGrid = buildTrackProximityGrid(opts.yardData);
+
   // 1. Optional dynamic Czech Light Signals (Návěstidla)
-  const embeddedSignals = opts.skipSignals ? null : buildSignalsWorld(spline);
+  const embeddedSignals = opts.skipSignals ? null : buildSignalsWorld(spline, opts.yardData);
   if (embeddedSignals) group.add(embeddedSignals.group);
 
   // 2. Readable Czech Speed Limit Signs (Rychlostníky) — after EVERY station & at EVERY speed change (both directions!)
@@ -270,9 +349,20 @@ export function buildSceneryWorld(
     if (s < 30 || s > spline.lengthM - 30) return;
     const trackIndex: 0 | 1 = dir === 1 ? 0 : 1;
     const trackLat = spline.getTrackLateralOffset(trackIndex);
-    const signLat = trackLat + dir * 2.55;
-    const smp = spline.sample(s, signLat);
-    if (smp.structure === 'tunnel') return;
+    const base = spline.sample(s, trackLat);
+    if (base.structure === 'tunnel') return;
+    const outerOffset = getOuterLateralOffset(
+      trackGrid,
+      base.x,
+      base.z,
+      base.tx,
+      base.tz,
+      base.rx,
+      base.rz,
+      dir,
+      2.55,
+    );
+    const smp = spline.sample(s, trackLat + outerOffset);
 
     const sign = createCzechSpeedSign(speedKmh, isWarning, mastGreyMat, headBlackMat, mastWhiteMat, yellowSignMat);
     sign.position.set(smp.x, smp.y, smp.z);
@@ -381,17 +471,29 @@ export function buildSceneryWorld(
     crossingUnits.push({ s: cr.s, armL, armR, lampMatL, lampMatR });
   }
 
-  // 4. Kilometer posts (Kilometrovníky every 250 m)
+  // 4. Kilometer posts (Kilometrovníky every 250 m — strictly outside all parallel tracks)
   const kmPostGeo = new THREE.BoxGeometry(0.12, 1.05, 0.42);
   const kmPostMat = new THREE.MeshLambertMaterial({ color: '#e8edf2', flatShading: true });
   const kmCount = Math.floor(spline.lengthM / 250);
   const kmMesh = new THREE.InstancedMesh(kmPostGeo, kmPostMat, kmCount);
   let kmK = 0;
   for (let s = 250; s < spline.lengthM - 50 && kmK < kmCount; s += 250) {
-    const smp = spline.sample(s, halfSp + 3.2);
-    if (smp.structure === 'tunnel' || smp.structure === 'bridge') {
+    const base = spline.sample(s, 0);
+    if (base.structure === 'tunnel' || base.structure === 'bridge') {
       dummy.scale.set(0, 0, 0);
     } else {
+      const outerLat = getOuterLateralOffset(
+        trackGrid,
+        base.x,
+        base.z,
+        base.tx,
+        base.tz,
+        base.rx,
+        base.rz,
+        1,
+        2.85,
+      );
+      const smp = spline.sample(s, outerLat);
       dummy.position.set(smp.x, smp.y + 0.35, smp.z);
       dummy.rotation.set(0, Math.atan2(smp.tx, smp.tz), 0);
       dummy.scale.set(1, 1, 1);

@@ -46,13 +46,14 @@ function appendWireStrip(
   );
 }
 
-/** Build a lightweight spatial index of yard/parallel track points to span overhead gantries cleanly outside ALL tracks. */
+/** Build a lightweight spatial index of yard/parallel track points (with electrification flag) to span overhead gantries cleanly outside ALL tracks. */
 function buildYardPointGrid(yardData?: DetailedYardData | null): Map<number, number[]> {
   const grid = new Map<number, number[]>();
   if (!yardData) return grid;
   const CELL = 40;
   for (const tr of yardData.tracks) {
     const p = tr.p;
+    const isElec = tr.e === 1 ? 1 : 0;
     for (let i = 0; i < p.length; i += 3) {
       const x = p[i];
       const z = p[i + 2];
@@ -62,13 +63,13 @@ function buildYardPointGrid(yardData?: DetailedYardData | null): Map<number, num
         arr = [];
         grid.set(k, arr);
       }
-      arr.push(x, z);
+      arr.push(x, z, isElec);
     }
   }
   return grid;
 }
 
-/** Measure local lateral span [minLat, maxLat] of nearby tracks at a spline sample so gantry legs stand outside all rails. */
+/** Measure local lateral span [minLat, maxLat] of nearby tracks and distinct electrified track offsets under a portal. */
 function measureTrackSpanAt(
   grid: Map<number, number[]>,
   x: number,
@@ -77,11 +78,11 @@ function measureTrackSpanAt(
   tz: number,
   rx: number,
   rz: number,
-): { minLat: number; maxLat: number; hasNeighbor: boolean } {
+): { minLat: number; maxLat: number; elecLats: number[] } {
   let minLat = 0;
   let maxLat = 0;
-  let hasNeighbor = false;
-  if (grid.size === 0) return { minLat, maxLat, hasNeighbor };
+  const elecLats: number[] = [0];
+  if (grid.size === 0) return { minLat, maxLat, elecLats };
 
   const CELL = 40;
   const gx0 = Math.floor(x / CELL);
@@ -90,28 +91,38 @@ function measureTrackSpanAt(
     for (let gz = gz0 - 1; gz <= gz0 + 1; gz++) {
       const arr = grid.get(gx * 100003 + gz);
       if (!arr) continue;
-      for (let i = 0; i < arr.length; i += 2) {
+      for (let i = 0; i < arr.length; i += 3) {
         const dx = arr[i] - x;
         const dz = arr[i + 1] - z;
         const along = dx * tx + dz * tz;
         if (Math.abs(along) > 10) continue;
         const lat = dx * rx + dz * rz;
         if (Math.abs(lat) > 15.5) continue;
-        if (Math.abs(lat) > 2.2) hasNeighbor = true;
         if (lat < minLat) minLat = lat;
         if (lat > maxLat) maxLat = lat;
+        if (arr[i + 2] === 1) {
+          let dup = false;
+          for (let j = 0; j < elecLats.length; j++) {
+            if (Math.abs(elecLats[j] - lat) < 2.2) {
+              dup = true;
+              break;
+            }
+          }
+          if (!dup) elecLats.push(lat);
+        }
       }
     }
   }
-  return { minLat, maxLat, hasNeighbor };
+  return { minLat, maxLat, elecLats };
 }
 
 /**
  * Overhead catenary system (3 kV DC trakční vedení):
  * - Czech steel portal gantries (příhradové brány) spanning cleanly across multi-track lines & stations
  *   (legs always placed outside all parallel rails — never between tracks!)
- * - Single-side masts only on isolated single-track sections
- * - Contact wire (5.5 m) + parabolic messenger wire + vertical droppers
+ * - Drop hangers & insulators over EVERY electrified track passing beneath each portal
+ * - Contact wire (5.5 m) + messenger wire + vertical droppers over BOTH the driving track
+ *   and ALL electrified parallel/yard tracks from the unified OSM railway graph
  * - Automatically suppresses portals/masts inside tunnels while keeping contact wire intact.
  */
 export function buildCatenaryWorld(
@@ -164,8 +175,10 @@ export function buildCatenaryWorld(
       yaw: number;
       leftLat: number;
       rightLat: number;
+      elecLats: number[];
     }
     const portals: PortalPlacement[] = [];
+    let totalHangers = 0;
     for (let i = 0; i < spans.length; i++) {
       const smp = spline.sample(spans[i], 0);
       if (smp.structure === 'tunnel') continue;
@@ -181,7 +194,9 @@ export function buildCatenaryWorld(
         yaw: Math.atan2(smp.tx, smp.tz),
         leftLat,
         rightLat,
+        elecLats: span.elecLats,
       });
+      totalHangers += span.elecLats.length;
     }
 
     if (portals.length > 0) {
@@ -189,9 +204,10 @@ export function buildCatenaryWorld(
       const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, nP * 2);
       const topBeamInst = new THREE.InstancedMesh(beamGeo, beamMat, nP);
       const botBeamInst = new THREE.InstancedMesh(beamGeo, beamMat, nP);
-      const hangerInst = new THREE.InstancedMesh(hangerGeo, beamMat, nP);
-      const insInst = new THREE.InstancedMesh(insGeo, insMat, nP);
+      const hangerInst = new THREE.InstancedMesh(hangerGeo, beamMat, totalHangers);
+      const insInst = new THREE.InstancedMesh(insGeo, insMat, totalHangers);
 
+      let hk = 0;
       for (let i = 0; i < nP; i++) {
         const p = portals[i];
         const spanW = p.rightLat - p.leftLat;
@@ -219,15 +235,21 @@ export function buildCatenaryWorld(
         dummy.updateMatrix();
         botBeamInst.setMatrixAt(i, dummy.matrix);
 
-        // Vertical drop hanger & insulator over the active track centerline
+        // Vertical drop hanger & insulator over EVERY electrified track under this portal
         dummy.scale.set(1, 1, 1);
-        dummy.position.set(p.x, p.y + CONTACT_WIRE_H + 0.92, p.z);
-        dummy.updateMatrix();
-        hangerInst.setMatrixAt(i, dummy.matrix);
+        for (let j = 0; j < p.elecLats.length; j++) {
+          const lat = p.elecLats[j];
+          const hx = p.x + p.rx * lat;
+          const hz = p.z + p.rz * lat;
+          dummy.position.set(hx, p.y + CONTACT_WIRE_H + 0.92, hz);
+          dummy.updateMatrix();
+          hangerInst.setMatrixAt(hk, dummy.matrix);
 
-        dummy.position.set(p.x, p.y + CONTACT_WIRE_H + 0.25, p.z);
-        dummy.updateMatrix();
-        insInst.setMatrixAt(i, dummy.matrix);
+          dummy.position.set(hx, p.y + CONTACT_WIRE_H + 0.25, hz);
+          dummy.updateMatrix();
+          insInst.setMatrixAt(hk, dummy.matrix);
+          hk++;
+        }
       }
 
       mastInst.instanceMatrix.needsUpdate = true;
@@ -306,6 +328,65 @@ export function buildCatenaryWorld(
     const mid = spline.sample((sStart + sEnd) * 0.5, 0);
     group.add(chunkGroup);
     chunks.push({ cx: mid.x, cz: mid.z, group: chunkGroup });
+  }
+
+  // Overhead contact + messenger wires over ALL electrified parallel/yard tracks from the unified OSM graph
+  if (yardData && yardData.tracks.length > 0) {
+    const CELL = 1800;
+    const yardWireChunks = new Map<string, { cx: number; cz: number; pos: number[] }>();
+    for (const tr of yardData.tracks) {
+      if (tr.e !== 1) continue;
+      const p = tr.p;
+      if (p.length < 6) continue;
+      const midIdx = Math.floor(p.length / 6) * 3;
+      const gx = Math.floor(p[midIdx] / CELL);
+      const gz = Math.floor(p[midIdx + 2] / CELL);
+      const key = `${gx}_${gz}`;
+      let bucket = yardWireChunks.get(key);
+      if (!bucket) {
+        bucket = { cx: (gx + 0.5) * CELL, cz: (gz + 0.5) * CELL, pos: [] };
+        yardWireChunks.set(key, bucket);
+      }
+      const out = bucket.pos;
+      let distAcc = 0;
+      for (let i = 0; i < p.length - 3; i += 3) {
+        const ax = p[i];
+        const ay = p[i + 1];
+        const az = p[i + 2];
+        const bx = p[i + 3];
+        const by = p[i + 4];
+        const bz = p[i + 5];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 0.25) continue;
+
+        const phaseA = (distAcc % MAST_SPACING_M) / MAST_SPACING_M;
+        const phaseB = ((distAcc + segLen) % MAST_SPACING_M) / MAST_SPACING_M;
+        const sagA = MESSENGER_MAST_H - MESSENGER_SAG_M * 4 * phaseA * (1 - phaseA);
+        const sagB = MESSENGER_MAST_H - MESSENGER_SAG_M * 4 * phaseB * (1 - phaseB);
+
+        // Contact wire (5.5 m)
+        appendWireStrip(out, ax, ay + CONTACT_WIRE_H, az, bx, by + CONTACT_WIRE_H, bz, 0.022);
+        // Messenger wire
+        appendWireStrip(out, ax, ay + sagA, az, bx, by + sagB, bz, 0.017);
+
+        // Periodic vertical dropper wire every ~16 m
+        if (Math.floor((distAcc + segLen) / 16) > Math.floor(distAcc / 16)) {
+          appendWireStrip(out, bx, by + CONTACT_WIRE_H, bz, bx, by + sagB, bz, 0.011);
+        }
+        distAcc += segLen;
+      }
+    }
+
+    for (const bucket of yardWireChunks.values()) {
+      if (bucket.pos.length === 0) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(bucket.pos, 3));
+      g.computeBoundingSphere();
+      const chGroup = new THREE.Group();
+      chGroup.add(new THREE.Mesh(g, wireMat));
+      group.add(chGroup);
+      chunks.push({ cx: bucket.cx, cz: bucket.cz, group: chGroup });
+    }
   }
 
   return {

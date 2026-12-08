@@ -473,54 +473,137 @@ export function traceRouteOnOsmGraph(graph, waypointsXZ) {
 }
 
 /**
- * Convert an OSM node path into exact-coordinate track points WITHOUT any lateral smoothing
- * displacement (0.000 m offset from the unified OSM graph, switches, and platforms!).
- * Only subdivides long straight edges (> maxStepM) linearly so vertical profiles & splines stay smooth.
+ * Fit a smooth BVE-style cubic railway curve to a single chain between two locked endpoints
+ * (switches/terminals):
+ *  - Gently fairs interior OSM polygon vertices (removes chord kinks without shifting parallel
+ *    tracks apart, because EVERY parallel track in the unified graph runs the identical fairing!)
+ *  - Evaluates a C¹ cubic Catmull-Rom spline with curvature-adaptive sampling (4 m in curves,
+ *    12 m on straights) while keeping endpoints locked at 0.000 m so all switches meet exactly.
  */
-export function osmPathToExactTrackPoints(graph, nodeIds, edgeIds, maxStepM = 16) {
+function smoothRailChain2D(rawPts, curveStepM = 4.0, straightStepM = 12.0) {
+  if (rawPts.length < 2) return rawPts;
+  if (rawPts.length === 2) {
+    const [ax, az] = rawPts[0];
+    const [bx, bz] = rawPts[1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len <= straightStepM) return [rawPts[0], rawPts[1]];
+    const sub = Math.ceil(len / straightStepM);
+    const out = [rawPts[0]];
+    for (let k = 1; k <= sub; k++) {
+      const t = k / sub;
+      out.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+    }
+    return out;
+  }
+
+  // 1. Subdivide very long straight segments (> 22 m) before fairing so gentle curves stay faithful
+  let pts = [[rawPts[0][0], rawPts[0][1]]];
+  for (let i = 0; i < rawPts.length - 1; i++) {
+    const [ax, az] = rawPts[i];
+    const [bx, bz] = rawPts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.15) continue;
+    const sub = len > 22 ? Math.ceil(len / 16) : 1;
+    for (let k = 1; k <= sub; k++) {
+      const t = k / sub;
+      pts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+    }
+  }
+  if (pts.length < 3) return pts;
+
+  // 2. Mild curvature fairing (3 passes, locked endpoints) — smooths polygonal OSM chords into true arcs
+  for (let iter = 0; iter < 3; iter++) {
+    const next = pts.map((p) => [p[0], p[1]]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      next[i][0] = pts[i - 1][0] * 0.2 + pts[i][0] * 0.6 + pts[i + 1][0] * 0.2;
+      next[i][1] = pts[i - 1][1] * 0.2 + pts[i][1] * 0.6 + pts[i + 1][1] * 0.2;
+    }
+    pts = next;
+  }
+
+  // 3. Curvature-adaptive Catmull-Rom evaluation (4 m in curves, 12 m on straights)
+  const out = [[pts[0][0], pts[0][1]]];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    if (segLen < 0.15) continue;
+
+    const v1x = p1[0] - p0[0], v1z = p1[1] - p0[1];
+    const v2x = p2[0] - p1[0], v2z = p2[1] - p1[1];
+    const v3x = p3[0] - p2[0], v3z = p3[1] - p2[1];
+    const l1 = Math.hypot(v1x, v1z) || 1;
+    const l2 = Math.hypot(v2x, v2z) || 1;
+    const l3 = Math.hypot(v3x, v3z) || 1;
+    const cosA = (v1x * v2x + v1z * v2z) / (l1 * l2);
+    const cosB = (v2x * v3x + v2z * v3z) / (l2 * l3);
+    const isCurved = cosA < 0.9992 || cosB < 0.9992;
+    const step = isCurved ? curveStepM : straightStepM;
+    const sub = Math.max(1, Math.ceil(segLen / step));
+
+    for (let k = 1; k <= sub; k++) {
+      const t = k / sub;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1[0] +
+          (-p0[0] + p2[0]) * t +
+          (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 +
+          (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3);
+      const z =
+        0.5 *
+        (2 * p1[1] +
+          (-p0[1] + p2[1]) * t +
+          (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
+          (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3);
+      out.push([x, z]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Convert an OSM node path into smooth BVE-style cubic curves split cleanly at every switch/structure
+ * boundary (so switches stay locked at 0.000 m and parallel tracks curve in perfect harmony!).
+ */
+export function osmPathToExactTrackPoints(graph, nodeIds, edgeIds, maxStepM = 12) {
   const out = [];
   let s = 0;
-  for (let i = 0; i < nodeIds.length; i++) {
+
+  // Split path at switch nodes (deg >= 3) or structure transitions (bridge/tunnel) so each span fairs smoothly
+  let spanStart = 0;
+  for (let i = 1; i < nodeIds.length; i++) {
     const nd = graph.nodes.get(nodeIds[i]);
-    const prevE = i > 0 ? graph.edges[edgeIds[i - 1]] : null;
+    const isLast = i === nodeIds.length - 1;
+    const prevE = graph.edges[edgeIds[i - 1]];
     const nextE = i < edgeIds.length ? graph.edges[edgeIds[i]] : null;
-    const structure =
-      (prevE && prevE.brunnel === 'tunnel') || (nextE && nextE.brunnel === 'tunnel')
-        ? 'tunnel'
-        : (prevE && prevE.brunnel === 'bridge') || (nextE && nextE.brunnel === 'bridge')
-          ? 'bridge'
-          : 'ground';
+    const structChange = nextE && prevE.brunnel !== nextE.brunnel;
+    const isSwitch = nd.adj.length >= 3 || nd.isSwitch;
 
-    if (i > 0) {
-      const prev = out[out.length - 1];
-      const dx = nd.x - prev.x;
-      const dz = nd.z - prev.z;
-      const len = Math.hypot(dx, dz);
-      if (len < 0.25) continue;
-      const segStructure = prevE?.brunnel === 'tunnel' ? 'tunnel' : prevE?.brunnel === 'bridge' ? 'bridge' : 'ground';
-      if (len > maxStepM) {
-        const sub = Math.ceil(len / maxStepM);
-        for (let k = 1; k < sub; k++) {
-          const t = k / sub;
-          out.push({
-            x: prev.x + dx * t,
-            z: prev.z + dz * t,
-            s: s + len * t,
-            structure: segStructure,
-            maxSpeedKmh: 100,
-          });
-        }
+    if (isLast || structChange || isSwitch) {
+      const segStructure = prevE.brunnel === 'tunnel' ? 'tunnel' : prevE.brunnel === 'bridge' ? 'bridge' : 'ground';
+      const rawSpan = [];
+      for (let k = spanStart; k <= i; k++) {
+        const n = graph.nodes.get(nodeIds[k]);
+        rawSpan.push([n.x, n.z]);
       }
-      s += len;
+      const smoothed = smoothRailChain2D(rawSpan, 4.0, maxStepM);
+      for (let k = 0; k < smoothed.length; k++) {
+        if (k === 0 && out.length > 0) continue;
+        const [x, z] = smoothed[k];
+        if (out.length > 0) {
+          const prev = out[out.length - 1];
+          const d = Math.hypot(x - prev.x, z - prev.z);
+          if (d < 0.2) continue;
+          s += d;
+        }
+        out.push({ x, z, s, structure: segStructure, maxSpeedKmh: 100 });
+      }
+      spanStart = i;
     }
-
-    out.push({
-      x: nd.x,
-      z: nd.z,
-      s,
-      structure,
-      maxSpeedKmh: 100,
-    });
   }
   return out;
 }
@@ -700,6 +783,7 @@ export function buildUnifiedGraphWorld({
     let curr = e0.u === startNid ? e0.v : e0.u;
     let prev = startNid;
     let bridgeCount = e0.brunnel === 'bridge' ? 1 : 0;
+    let elecCount = e0.electrified ? 1 : 0;
     let totalCount = 1;
     nodeIds.push(curr);
 
@@ -716,6 +800,7 @@ export function buildUnifiedGraphWorld({
       if (dot < 0.5) break;
       used.add(next.edgeId);
       if (graph.edges[next.edgeId].brunnel === 'bridge') bridgeCount++;
+      if (graph.edges[next.edgeId].electrified) elecCount++;
       totalCount++;
       prev = curr;
       curr = next.to;
@@ -723,7 +808,11 @@ export function buildUnifiedGraphWorld({
       if (nodeIds.length > 800) break;
     }
 
-    return { nodeIds, bridge: bridgeCount * 2 >= totalCount };
+    return {
+      nodeIds,
+      bridge: bridgeCount * 2 >= totalCount,
+      electrified: elecCount * 2 >= totalCount,
+    };
   }
 
   const chains = [];
@@ -739,7 +828,7 @@ export function buildUnifiedGraphWorld({
     chains.push(traceChain(graph.edges[eid].u, eid));
   }
 
-  // 3. Emit exact 3D tracks & corridor terrain grading constraints (preserving exact shared switch node positions!)
+  // 3. Emit smooth BVE-style cubic curves & corridor terrain grading constraints (identical fairing to driving routes!)
   const outTracks = [];
   const corridorConstraints = [];
 
@@ -754,19 +843,8 @@ export function buildUnifiedGraphWorld({
     }
     if (totalLen < 2.5) continue;
 
-    // Gentle resampling (max 6 m step) keeping exact endpoint node coordinates so switches meet at 0.000 m!
-    const pts = [rawPts[0]];
-    for (let i = 0; i < rawPts.length - 1; i++) {
-      const [ax, az] = rawPts[i];
-      const [bx, bz] = rawPts[i + 1];
-      const segLen = Math.hypot(bx - ax, bz - az);
-      if (segLen < 0.1) continue;
-      const sub = Math.max(1, Math.ceil(segLen / 6.0));
-      for (let k = 1; k <= sub; k++) {
-        const t = k / sub;
-        pts.push([ax + (bx - ax) * t, az + (bz - az) * t]);
-      }
-    }
+    // Identical smooth cubic curve fairing (4 m curves, 10 m straights) keeping endpoints locked at 0.000 m!
+    const pts = smoothRailChain2D(rawPts, 4.0, 10.0);
 
     const ys = pts.map(([x, z]) => computeY(x, z, ch.bridge));
     for (let iter = 0; iter < 3; iter++) {
@@ -802,6 +880,7 @@ export function buildUnifiedGraphWorld({
 
     const rec = { p: flatPts };
     if (ch.bridge) rec.b = 1;
+    if (ch.electrified) rec.e = 1;
     outTracks.push(rec);
     if (cSamples.length >= 2) corridorConstraints.push(cSamples);
   }

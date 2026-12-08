@@ -135,6 +135,8 @@ export interface DetailedYardTrack {
   p: number[];
   /** 1 if on a bridge/viaduct */
   b?: 1;
+  /** 1 if electrified with overhead contact line */
+  e?: 1;
 }
 
 export interface DetailedYardSwitch {

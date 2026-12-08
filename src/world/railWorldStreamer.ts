@@ -509,13 +509,7 @@ export class RailWorldStreamer {
 
     const triInCorridor = (i0: number, i1: number, i2: number): boolean => {
       if (portalFlags[i0] || portalFlags[i1] || portalFlags[i2]) return true;
-      if (corrFlags[i0] && corrFlags[i1] && corrFlags[i2]) return true;
-      if (corrFlags[i0] || corrFlags[i1] || corrFlags[i2]) {
-        const cx = (positions[i0 * 3] + positions[i1 * 3] + positions[i2 * 3]) / 3;
-        const cz = (positions[i0 * 3 + 2] + positions[i1 * 3 + 2] + positions[i2 * 3 + 2]) / 3;
-        if (this.terrain.isCorridorPoint(cx, cz)) return true;
-      }
-      return false;
+      return Boolean(corrFlags[i0] && corrFlags[i1] && corrFlags[i2]);
     };
 
     const indices: number[] = [];

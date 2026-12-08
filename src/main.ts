@@ -160,7 +160,7 @@ async function bootstrap(): Promise<void> {
   const trunkTrack = buildTrackWorld(trunkSpline);
   const trunkCatenary = buildCatenaryWorld(trunkSpline, yardData);
   const trunkStations = buildStationsWorld(trunkSpline, osmPlatformStations);
-  const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true });
+  const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true, yardData });
   scene.add(
     trunkTrack.group,
     trunkCatenary.group,
@@ -193,6 +193,7 @@ async function bootstrap(): Promise<void> {
     branchScenery = buildSceneryWorld(branchSpline, terrain, {
       skipSignals: true,
       skipStartTreesM: 120,
+      yardData,
     });
     scene.add(branchTrack.group, branchStations.group, branchScenery.group);
     trackWorlds.push(branchTrack);
@@ -204,7 +205,7 @@ async function bootstrap(): Promise<void> {
   const signalsByRoute = new Map<string, SignalsWorldHandle>();
   for (const r of routes) {
     const sp = physicsSplines.get(r.id)!;
-    const sigHandle = buildSignalsWorld(sp);
+    const sigHandle = buildSignalsWorld(sp, yardData);
     sigHandle.group.visible = r.id === trunkRoute.id;
     scene.add(sigHandle.group);
     signalsByRoute.set(r.id, sigHandle);
