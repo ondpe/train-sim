@@ -33,7 +33,7 @@ import {
 import {
   loadOsmRailGraph,
   traceRouteOnOsmGraph,
-  osmPathToPolyline,
+  osmPathToExactTrackPoints,
   buildUnifiedGraphWorld,
 } from './lib/osmRailGraph.mjs';
 
@@ -1373,7 +1373,7 @@ async function main() {
   // 4. UNIFIED OSM GRAPH ROUTING — both routes are exact paths of real single-track edges on the SAME graph!
   console.log('Tracing Line 171 (Praha hl.n. - Smíchov - Beroun) on unified OSM graph...');
   const osm171 = traceRouteOnOsmGraph(osmGraph, berounXZ);
-  const trunkPts = cleanAndResampleCenterline(osmPathToPolyline(osmGraph, osm171.nodeIds, osm171.edgeIds), 20);
+  const trunkPts = osmPathToExactTrackPoints(osmGraph, osm171.nodeIds, osm171.edgeIds, 16);
   const trunkLenM = buildVerticalProfile(trunkPts, natural, 0.0085, ROUTE_WAYPOINTS);
   assignSpeedLimits(trunkPts);
   console.log(`  Line 171: ${(trunkLenM / 1000).toFixed(2)} km (${osm171.edgeIds.length} exact OSM edges)`);
@@ -1384,7 +1384,7 @@ async function main() {
   console.log('Tracing Line 122 (Pražský Semmering) on unified OSM graph...');
   const repyStationXZ = REPY_WAYPOINTS.filter((w) => w.id).map((w) => latLonToXZ(w.lat, w.lon));
   const osm122 = traceRouteOnOsmGraph(osmGraph, repyStationXZ);
-  const repyRaw = cleanAndResampleCenterline(osmPathToPolyline(osmGraph, osm122.nodeIds, osm122.edgeIds), 20);
+  const repyRaw = osmPathToExactTrackPoints(osmGraph, osm122.nodeIds, osm122.edgeIds, 16);
   const minJ = smichov.s + smichov.platformLenM * 0.5 + 175;
   const branch = buildBranchFromTrunk(trunkPts, repyRaw, minJ);
   const sJ = branch.sJ;
@@ -1437,6 +1437,7 @@ async function main() {
       }
     }
     for (const p of samples) {
+      p.ditch = 0;
       if (p.st === 'b') {
         const sp = bridgeSpans.find(([a, b]) => p.s >= a && p.s <= b);
         p.clr = sp && sp[1] - sp[0] >= 70 ? 4.2 : 6.2;
@@ -1444,28 +1445,25 @@ async function main() {
       }
       if (p.st === 't') continue;
       if (tunnelEnds.some((te) => Math.abs(te - p.s) < 70)) {
-        p.wCL = p.wCR = halfSp + 7.6;
+        p.wCL = p.wCR = 7.6;
         p.kC = 3.5;
-        p.ditch = 0.15;
       }
       for (const st of stations) {
         if (st.id === 'praha_hln' && p.s <= 435) {
           const t = p.s <= 295 ? 0 : (p.s - 295) / 140;
           const u = t * t * (3 - 2 * t);
-          const halfYard = 23.0 * (1 - u) + (halfSp + 7.2) * u;
+          const halfYard = 23.0 * (1 - u) + 7.2 * u;
           p.wFL = p.wCL = Math.max(p.wFL, halfYard);
           p.wFR = p.wCR = Math.max(p.wFR, p.s <= 260 ? 33.0 : halfYard);
-          p.ditch = 0;
         } else if (Math.abs(p.s - st.s) < st.platformLenM * 0.5 + 25) {
-          p.wFL = p.wFR = p.wCL = p.wCR = halfSp + 7.2;
-          p.ditch = 0;
-          if (st.tier !== 'halt' && Math.abs(p.s - st.s) < (st.tier === 'major' ? 34 : 22)) p.wFR = p.wCR = halfSp + 21;
+          p.wFL = p.wFR = p.wCL = p.wCR = 7.2;
+          if (st.tier !== 'halt' && Math.abs(p.s - st.s) < (st.tier === 'major' ? 34 : 22)) p.wFR = p.wCR = 21;
         }
       }
     }
     return samples;
   };
-  const trunkSamples = decorate(densifyTrack(trunkPts, 10, TRACK_HALF), trunkStations, TRACK_HALF);
+  const trunkSamples = decorate(densifyTrack(trunkPts, 10, 0), trunkStations, 0);
   const branchSamples = decorate(densifyTrack(branchPts, 10, 0), branchStations, 0);
 
   // 7. Landcover (z=12) → rasterized into terrain vertex classes (no floating overlay polygons!)

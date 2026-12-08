@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../rail/trackSpline';
+import type { DetailedYardData } from './types';
 
 export interface CatenaryWorldHandle {
   group: THREE.Group;
@@ -13,10 +14,11 @@ interface CatenaryChunk {
 }
 
 const CHUNK_LEN_M = 1800;
-const MAST_SPACING_M = 54;
+const MAST_SPACING_M = 56;
 const CONTACT_WIRE_H = 5.5;
 const MESSENGER_MAST_H = 6.65;
 const MESSENGER_SAG_M = 0.68;
+const PORTAL_BEAM_Y = 7.45;
 
 function appendWireStrip(
   out: number[],
@@ -28,33 +30,94 @@ function appendWireStrip(
   bz: number,
   halfW: number,
 ): void {
-  // Emit a vertical + horizontal crossed ribbon (2 thin quads) so wire is visible from every angle!
   const dx = bx - ax;
   const dz = bz - az;
   const hLen = Math.hypot(dx, dz) || 1;
   const rx = (-dz / hLen) * halfW;
   const rz = (dx / hLen) * halfW;
 
-  // Horizontal ribbon
   out.push(
     ax - rx, ay, az - rz, bx - rx, by, bz - rz, ax + rx, ay, az + rz,
     ax + rx, ay, az + rz, bx - rx, by, bz - rz, bx + rx, by, bz + rz,
   );
-  // Vertical ribbon
   out.push(
     ax, ay - halfW, az, bx, by - halfW, bz, ax, ay + halfW, az,
     ax, ay + halfW, az, bx, by - halfW, bz, bx, by + halfW, bz,
   );
 }
 
+/** Build a lightweight spatial index of yard/parallel track points to span overhead gantries cleanly outside ALL tracks. */
+function buildYardPointGrid(yardData?: DetailedYardData | null): Map<number, number[]> {
+  const grid = new Map<number, number[]>();
+  if (!yardData) return grid;
+  const CELL = 40;
+  for (const tr of yardData.tracks) {
+    const p = tr.p;
+    for (let i = 0; i < p.length; i += 3) {
+      const x = p[i];
+      const z = p[i + 2];
+      const k = Math.floor(x / CELL) * 100003 + Math.floor(z / CELL);
+      let arr = grid.get(k);
+      if (!arr) {
+        arr = [];
+        grid.set(k, arr);
+      }
+      arr.push(x, z);
+    }
+  }
+  return grid;
+}
+
+/** Measure local lateral span [minLat, maxLat] of nearby tracks at a spline sample so gantry legs stand outside all rails. */
+function measureTrackSpanAt(
+  grid: Map<number, number[]>,
+  x: number,
+  z: number,
+  tx: number,
+  tz: number,
+  rx: number,
+  rz: number,
+): { minLat: number; maxLat: number; hasNeighbor: boolean } {
+  let minLat = 0;
+  let maxLat = 0;
+  let hasNeighbor = false;
+  if (grid.size === 0) return { minLat, maxLat, hasNeighbor };
+
+  const CELL = 40;
+  const gx0 = Math.floor(x / CELL);
+  const gz0 = Math.floor(z / CELL);
+  for (let gx = gx0 - 1; gx <= gx0 + 1; gx++) {
+    for (let gz = gz0 - 1; gz <= gz0 + 1; gz++) {
+      const arr = grid.get(gx * 100003 + gz);
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i += 2) {
+        const dx = arr[i] - x;
+        const dz = arr[i + 1] - z;
+        const along = dx * tx + dz * tz;
+        if (Math.abs(along) > 10) continue;
+        const lat = dx * rx + dz * rz;
+        if (Math.abs(lat) > 15.5) continue;
+        if (Math.abs(lat) > 2.2) hasNeighbor = true;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+    }
+  }
+  return { minLat, maxLat, hasNeighbor };
+}
+
 /**
- * Overhead catenary system (3 kV DC trakční vedení) for electrified double-track Line 171:
- * - Steel H-masts (stožáry) with cantilevered support arms (výložníky) & ceramic insulators
- * - Contact wire (trolejový drát at 5.5 m with gentle zig-zag)
- * - Parabolic sagging messenger wire (nosné lano) + vertical droppers (věšadla)
- * - Automatically suppresses masts inside tunnels while keeping overhead contact wire intact.
+ * Overhead catenary system (3 kV DC trakční vedení):
+ * - Czech steel portal gantries (příhradové brány) spanning cleanly across multi-track lines & stations
+ *   (legs always placed outside all parallel rails — never between tracks!)
+ * - Single-side masts only on isolated single-track sections
+ * - Contact wire (5.5 m) + parabolic messenger wire + vertical droppers
+ * - Automatically suppresses portals/masts inside tunnels while keeping contact wire intact.
  */
-export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
+export function buildCatenaryWorld(
+  spline: TrackSpline,
+  yardData?: DetailedYardData | null,
+): CatenaryWorldHandle {
   const group = new THREE.Group();
   const chunks: CatenaryChunk[] = [];
 
@@ -68,20 +131,17 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
   }
 
   const mastMat = new THREE.MeshLambertMaterial({ color: '#6b7580', flatShading: true });
-  const armMat = new THREE.MeshLambertMaterial({ color: '#86919c', flatShading: true });
+  const beamMat = new THREE.MeshLambertMaterial({ color: '#7d8894', flatShading: true });
   const insMat = new THREE.MeshLambertMaterial({ color: '#3b2e2a', flatShading: true });
   const wireMat = new THREE.MeshBasicMaterial({ color: '#2b3138', side: THREE.DoubleSide });
 
-  const mastGeo = new THREE.BoxGeometry(0.28, 8.1, 0.28);
-  const armGeo = new THREE.BoxGeometry(3.2, 0.11, 0.11);
-  const strutGeo = new THREE.BoxGeometry(3.35, 0.08, 0.08);
-  const insGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.36, 6);
+  const mastGeo = new THREE.BoxGeometry(0.32, 8.6, 0.32);
+  const beamGeo = new THREE.BoxGeometry(1, 0.16, 0.24);
+  const hangerGeo = new THREE.BoxGeometry(0.08, 1.85, 0.08);
+  const insGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.34, 6);
 
-  const single = spline.trackCount === 1;
-  const halfSp = spline.halfTrackSpacingM; // 0 on single-track, 2.1 on double-track
-  const mastLat = halfSp + 2.85; // 2.85 m or 4.95 m from centerline
-  const mastSides = single ? [1] : [-1, 1];
-  const trackLats = single ? [0] : [-halfSp, halfSp];
+  const yardGrid = buildYardPointGrid(yardData);
+  const trackLats = spline.trackCount === 1 ? [0] : [-spline.halfTrackSpacingM, spline.halfTrackSpacingM];
   const totalLen = elecEnd;
   const numChunks = Math.ceil(totalLen / CHUNK_LEN_M);
   const dummy = new THREE.Object3D();
@@ -95,63 +155,87 @@ export function buildCatenaryWorld(spline: TrackSpline): CatenaryWorldHandle {
     for (let s = sStart; s < sEnd; s += MAST_SPACING_M) spans.push(s);
     spans.push(sEnd);
 
-    // Count non-tunnel masts
-    const mastS: number[] = [];
+    interface PortalPlacement {
+      x: number;
+      y: number;
+      z: number;
+      rx: number;
+      rz: number;
+      yaw: number;
+      leftLat: number;
+      rightLat: number;
+    }
+    const portals: PortalPlacement[] = [];
     for (let i = 0; i < spans.length; i++) {
       const smp = spline.sample(spans[i], 0);
-      if (smp.structure !== 'tunnel') mastS.push(spans[i]);
+      if (smp.structure === 'tunnel') continue;
+      const span = measureTrackSpanAt(yardGrid, smp.x, smp.z, smp.tx, smp.tz, smp.rx, smp.rz);
+      const leftLat = span.minLat - 2.65;
+      const rightLat = span.maxLat + 2.65;
+      portals.push({
+        x: smp.x,
+        y: smp.y,
+        z: smp.z,
+        rx: smp.rx,
+        rz: smp.rz,
+        yaw: Math.atan2(smp.tx, smp.tz),
+        leftLat,
+        rightLat,
+      });
     }
 
-    const totalMasts = mastS.length * mastSides.length;
-    if (totalMasts > 0) {
-      const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, totalMasts);
-      const armInst = new THREE.InstancedMesh(armGeo, armMat, totalMasts);
-      const strutInst = new THREE.InstancedMesh(strutGeo, armMat, totalMasts);
-      const insInst = new THREE.InstancedMesh(insGeo, insMat, totalMasts);
+    if (portals.length > 0) {
+      const nP = portals.length;
+      const mastInst = new THREE.InstancedMesh(mastGeo, mastMat, nP * 2);
+      const topBeamInst = new THREE.InstancedMesh(beamGeo, beamMat, nP);
+      const botBeamInst = new THREE.InstancedMesh(beamGeo, beamMat, nP);
+      const hangerInst = new THREE.InstancedMesh(hangerGeo, beamMat, nP);
+      const insInst = new THREE.InstancedMesh(insGeo, insMat, nP);
 
-      let k = 0;
-      for (const s of mastS) {
-        const smp = spline.sample(s, 0);
-        const yaw = Math.atan2(smp.tx, smp.tz);
+      for (let i = 0; i < nP; i++) {
+        const p = portals[i];
+        const spanW = p.rightLat - p.leftLat;
+        const midLat = (p.leftLat + p.rightLat) * 0.5;
 
-        for (const side of mastSides) {
-          // Mast vertical pole
-          const mx = smp.x + smp.rx * (side * mastLat);
-          const mz = smp.z + smp.rz * (side * mastLat);
-          dummy.position.set(mx, smp.y + 3.45, mz);
-          dummy.rotation.set(0, yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          mastInst.setMatrixAt(k, dummy.matrix);
+        // Left & right gantry legs strictly outside all tracks!
+        dummy.rotation.set(0, p.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.position.set(p.x + p.rx * p.leftLat, p.y + 3.85, p.z + p.rz * p.leftLat);
+        dummy.updateMatrix();
+        mastInst.setMatrixAt(i * 2, dummy.matrix);
 
-          // Horizontal cantilever arm reaching inward over the track center
-          const armLat = side * (mastLat - 1.55);
-          dummy.position.set(smp.x + smp.rx * armLat, smp.y + CONTACT_WIRE_H + 0.16, smp.z + smp.rz * armLat);
-          dummy.rotation.set(0, yaw, 0);
-          dummy.updateMatrix();
-          armInst.setMatrixAt(k, dummy.matrix);
+        dummy.position.set(p.x + p.rx * p.rightLat, p.y + 3.85, p.z + p.rz * p.rightLat);
+        dummy.updateMatrix();
+        mastInst.setMatrixAt(i * 2 + 1, dummy.matrix);
 
-          // Diagonal top tie rod supporting messenger wire (high at mast, sloping down toward track)
-          dummy.position.set(smp.x + smp.rx * armLat, smp.y + MESSENGER_MAST_H - 0.18, smp.z + smp.rz * armLat);
-          dummy.rotation.set(0, yaw, -side * 0.28);
-          dummy.updateMatrix();
-          strutInst.setMatrixAt(k, dummy.matrix);
+        // Twin horizontal truss chords forming the Czech overhead portal bridge (brána)
+        dummy.position.set(p.x + p.rx * midLat, p.y + PORTAL_BEAM_Y + 0.45, p.z + p.rz * midLat);
+        dummy.scale.set(spanW + 0.4, 1, 1);
+        dummy.updateMatrix();
+        topBeamInst.setMatrixAt(i, dummy.matrix);
 
-          // Ceramic insulator near mast
-          const insLat = side * (mastLat - 0.45);
-          dummy.position.set(smp.x + smp.rx * insLat, smp.y + CONTACT_WIRE_H + 0.16, smp.z + smp.rz * insLat);
-          dummy.rotation.set(0, yaw, Math.PI * 0.5);
-          dummy.updateMatrix();
-          insInst.setMatrixAt(k, dummy.matrix);
+        dummy.position.set(p.x + p.rx * midLat, p.y + PORTAL_BEAM_Y - 0.15, p.z + p.rz * midLat);
+        dummy.scale.set(spanW + 0.4, 1, 1);
+        dummy.updateMatrix();
+        botBeamInst.setMatrixAt(i, dummy.matrix);
 
-          k++;
-        }
+        // Vertical drop hanger & insulator over the active track centerline
+        dummy.scale.set(1, 1, 1);
+        dummy.position.set(p.x, p.y + CONTACT_WIRE_H + 0.92, p.z);
+        dummy.updateMatrix();
+        hangerInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(p.x, p.y + CONTACT_WIRE_H + 0.25, p.z);
+        dummy.updateMatrix();
+        insInst.setMatrixAt(i, dummy.matrix);
       }
+
       mastInst.instanceMatrix.needsUpdate = true;
-      armInst.instanceMatrix.needsUpdate = true;
-      strutInst.instanceMatrix.needsUpdate = true;
+      topBeamInst.instanceMatrix.needsUpdate = true;
+      botBeamInst.instanceMatrix.needsUpdate = true;
+      hangerInst.instanceMatrix.needsUpdate = true;
       insInst.instanceMatrix.needsUpdate = true;
-      chunkGroup.add(mastInst, armInst, strutInst, insInst);
+      chunkGroup.add(mastInst, topBeamInst, botBeamInst, hangerInst, insInst);
     }
 
     // Contact wire + parabolic messenger wire + vertical droppers for active track(s)

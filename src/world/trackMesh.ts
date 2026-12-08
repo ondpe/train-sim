@@ -113,24 +113,16 @@ export function buildTrackWorld(spline: TrackSpline, opts: TrackWorldOptions = {
   const halfSp = spline.halfTrackSpacingM; // 0 for single-track, 2.1 for double-track
   const trackOffsets = single ? [0] : [-halfSp, halfSp];
 
-  // Compact ballast-toe skirt that blends seamlessly into the conforming corridor terrain
-  const embTop = halfSp + 2.75;
-  const embFoot = halfSp + 4.7;
-  const embankmentProfile: [number, number][] = [
-    [-embFoot, -2.1],
-    [-embTop, -0.58],
-    [embTop, -0.58],
-    [embFoot, -2.1],
-  ];
-
-  const balTop = halfSp + 1.85;
-  const balFoot = halfSp + 2.8;
+  // Compact ballast bed only (conforming corridor.bin carries the embankment/cutting slopes cleanly without trenches!)
+  const balTop = halfSp + 1.65;
+  const balFoot = halfSp + 2.45;
   const ballastProfile: [number, number][] = [
-    [-balFoot, -0.62],
+    [-balFoot, -0.58],
     [-balTop, -0.15],
     [balTop, -0.15],
-    [balFoot, -0.62],
+    [balFoot, -0.58],
   ];
+  const embankmentProfile: [number, number][] = [];
 
   const brOuter = halfSp + 2.75;
   const brInner = halfSp + 2.35;

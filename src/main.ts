@@ -158,7 +158,7 @@ async function bootstrap(): Promise<void> {
 
   // Trunk (Line 171): exact single-track driving path + unified OSM railway graph for all parallel tracks, yards & switches
   const trunkTrack = buildTrackWorld(trunkSpline);
-  const trunkCatenary = buildCatenaryWorld(trunkSpline);
+  const trunkCatenary = buildCatenaryWorld(trunkSpline, yardData);
   const trunkStations = buildStationsWorld(trunkSpline, osmPlatformStations);
   const trunkScenery = buildSceneryWorld(trunkSpline, terrain, { skipSignals: true });
   scene.add(

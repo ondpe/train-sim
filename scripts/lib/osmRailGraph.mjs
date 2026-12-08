@@ -100,7 +100,7 @@ export async function loadOsmRailGraph({
       }
 
       const [x, z] = latLonToXZ(lat, lon);
-      nodes.set(id, { id, x, z, isSwitch, isBufferStop, adj: [] });
+      nodes.set(id, { id, x, z, isSwitch, isBufferStop, nearPlatform: false, adj: [] });
     } else if (ch === 'w') {
       // w<id> v... T<tags> Nn1,n2,...
       const sp1 = line.indexOf(' ');
@@ -172,6 +172,53 @@ export async function loadOsmRailGraph({
         });
         nu.adj.push({ to: v, edgeId });
         nv.adj.push({ to: u, edgeId });
+      }
+    }
+  }
+
+  // Mark every rail node adjacent to a real OSM railway=platform (<= 5.8 m) so station routing
+  // always selects an actual platform track rather than a middle freight/passing track!
+  const PLAT_CELL = 40;
+  const platGrid = new Map();
+  for (let pi = 0; pi < platforms.length; pi++) {
+    const pts = platforms[pi].pts;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, az] = pts[i];
+      const [bx, bz] = pts[i + 1];
+      const minX = Math.min(ax, bx) - 7;
+      const maxX = Math.max(ax, bx) + 7;
+      const minZ = Math.min(az, bz) - 7;
+      const maxZ = Math.max(az, bz) + 7;
+      for (let gx = Math.floor(minX / PLAT_CELL); gx <= Math.floor(maxX / PLAT_CELL); gx++) {
+        for (let gz = Math.floor(minZ / PLAT_CELL); gz <= Math.floor(maxZ / PLAT_CELL); gz++) {
+          const k = gx * 100003 + gz;
+          let arr = platGrid.get(k);
+          if (!arr) {
+            arr = [];
+            platGrid.set(k, arr);
+          }
+          arr.push([ax, az, bx, bz]);
+        }
+      }
+    }
+  }
+  const PLAT_R2 = 5.8 * 5.8;
+  for (const nd of nodes.values()) {
+    if (nd.adj.length === 0) continue;
+    const segs = platGrid.get(Math.floor(nd.x / PLAT_CELL) * 100003 + Math.floor(nd.z / PLAT_CELL));
+    if (!segs) continue;
+    for (let i = 0; i < segs.length; i++) {
+      const [ax, az, bx, bz] = segs[i];
+      const vx = bx - ax, vz = bz - az;
+      const l2 = vx * vx + vz * vz || 1;
+      let t = ((nd.x - ax) * vx + (nd.z - az) * vz) / l2;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = nd.x - (ax + t * vx);
+      const dz = nd.z - (az + t * vz);
+      if (dx * dx + dz * dz <= PLAT_R2) {
+        nd.nearPlatform = true;
+        break;
       }
     }
   }
@@ -322,9 +369,11 @@ function findLegOnGraph(graph, startNodes, goalSet, initDir = null) {
 }
 
 /**
- * Find all main-line (or fallback any) OSM nodes within `radiusM` of a waypoint (x, z).
+ * Find all platform-adjacent main-line (or fallback main/any) OSM nodes within `radiusM` of a waypoint (x, z).
  */
 function findStationNodeSet(graph, x, z, radiusM = 95) {
+  const platMainSet = new Set();
+  const platAnySet = new Set();
   const mainSet = new Set();
   const anySet = new Set();
   for (const nd of graph.nodes.values()) {
@@ -332,10 +381,15 @@ function findStationNodeSet(graph, x, z, radiusM = 95) {
     const d = Math.hypot(nd.x - x, nd.z - z);
     if (d > radiusM) continue;
     anySet.add(nd.id);
-    if (nd.adj.some((a) => graph.edges[a.edgeId].svc === 'main')) {
-      mainSet.add(nd.id);
+    const isMain = nd.adj.some((a) => graph.edges[a.edgeId].svc === 'main');
+    if (isMain) mainSet.add(nd.id);
+    if (nd.nearPlatform) {
+      platAnySet.add(nd.id);
+      if (isMain) platMainSet.add(nd.id);
     }
   }
+  if (platMainSet.size > 0) return platMainSet;
+  if (platAnySet.size > 0) return platAnySet;
   if (mainSet.size > 0) return mainSet;
   if (anySet.size > 0) return anySet;
   // Widen search if waypoint is slightly off-track
@@ -354,8 +408,8 @@ function findStationNodeSet(graph, x, z, radiusM = 95) {
 
 /**
  * Trace a complete train-valid route through ordered waypoints directly on the unified OSM graph.
- * Each waypoint expands to all tracks in that station so the train stays on its through track
- * without artificial switchbacks or detours!
+ * Each waypoint expands to all platform-adjacent tracks in that station so the train always stops
+ * directly alongside a platform without artificial switchbacks or detours!
  * Returns { nodeIds, edgeIds, totalLenM }.
  */
 export function traceRouteOnOsmGraph(graph, waypointsXZ) {
@@ -365,7 +419,7 @@ export function traceRouteOnOsmGraph(graph, waypointsXZ) {
     return s;
   });
 
-  // First leg can start from any track at waypoint 0
+  // First leg can start from any platform track at waypoint 0
   let curStart = [...wpSets[0]];
   const allNodes = [];
   const allEdges = [];
@@ -418,17 +472,55 @@ export function traceRouteOnOsmGraph(graph, waypointsXZ) {
   return { nodeIds: allNodes, edgeIds: allEdges, totalLenM };
 }
 
-/** Convert an OSM node path into densified route points compatible with build-praha-beroun.mjs */
-export function osmPathToPolyline(graph, nodeIds, edgeIds) {
+/**
+ * Convert an OSM node path into exact-coordinate track points WITHOUT any lateral smoothing
+ * displacement (0.000 m offset from the unified OSM graph, switches, and platforms!).
+ * Only subdivides long straight edges (> maxStepM) linearly so vertical profiles & splines stay smooth.
+ */
+export function osmPathToExactTrackPoints(graph, nodeIds, edgeIds, maxStepM = 16) {
   const out = [];
+  let s = 0;
   for (let i = 0; i < nodeIds.length; i++) {
     const nd = graph.nodes.get(nodeIds[i]);
     const prevE = i > 0 ? graph.edges[edgeIds[i - 1]] : null;
     const nextE = i < edgeIds.length ? graph.edges[edgeIds[i]] : null;
-    let brunnel = 'ground';
-    if ((prevE && prevE.brunnel === 'tunnel') || (nextE && nextE.brunnel === 'tunnel')) brunnel = 'tunnel';
-    else if ((prevE && prevE.brunnel === 'bridge') || (nextE && nextE.brunnel === 'bridge')) brunnel = 'bridge';
-    out.push({ x: nd.x, z: nd.z, brunnel, nodeId: nd.id });
+    const structure =
+      (prevE && prevE.brunnel === 'tunnel') || (nextE && nextE.brunnel === 'tunnel')
+        ? 'tunnel'
+        : (prevE && prevE.brunnel === 'bridge') || (nextE && nextE.brunnel === 'bridge')
+          ? 'bridge'
+          : 'ground';
+
+    if (i > 0) {
+      const prev = out[out.length - 1];
+      const dx = nd.x - prev.x;
+      const dz = nd.z - prev.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+      const segStructure = prevE?.brunnel === 'tunnel' ? 'tunnel' : prevE?.brunnel === 'bridge' ? 'bridge' : 'ground';
+      if (len > maxStepM) {
+        const sub = Math.ceil(len / maxStepM);
+        for (let k = 1; k < sub; k++) {
+          const t = k / sub;
+          out.push({
+            x: prev.x + dx * t,
+            z: prev.z + dz * t,
+            s: s + len * t,
+            structure: segStructure,
+            maxSpeedKmh: 100,
+          });
+        }
+      }
+      s += len;
+    }
+
+    out.push({
+      x: nd.x,
+      z: nd.z,
+      s,
+      structure,
+      maxSpeedKmh: 100,
+    });
   }
   return out;
 }
