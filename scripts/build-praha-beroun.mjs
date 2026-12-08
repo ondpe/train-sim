@@ -16,6 +16,7 @@
  */
 
 import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
@@ -1225,10 +1226,70 @@ async function main() {
 
   const railSegments = [];
   const allRawRails = [];
+  const osmSwitches = [];
   const water = [];
   const waterways = [];
   const roads = [];
   const rawBuildings = [];
+
+  // 2a. Direct unquantized OSM railway vectors from repo-stored Czech railway PBF (data/osm/cz-railways.osm.pbf)
+  const CZ_RAIL_PBF = path.resolve('data/osm/cz-railways.osm.pbf');
+  const CORRIDOR_RAIL_GEOJSON = path.resolve('.cache/osm/praha-beroun-rail.geojson');
+  let usedDirectOsmRails = false;
+  try {
+    let geojsonReady = false;
+    try {
+      await fs.access(CORRIDOR_RAIL_GEOJSON);
+      geojsonReady = true;
+    } catch {
+      try {
+        await fs.access(CZ_RAIL_PBF);
+        await fs.mkdir(path.dirname(CORRIDOR_RAIL_GEOJSON), { recursive: true });
+        const tmpPbf = path.resolve('.cache/osm/praha-beroun-rail.osm.pbf');
+        execFileSync('osmium', ['extract', '-b', '14.04,49.90,14.50,50.11', CZ_RAIL_PBF, '-o', tmpPbf, '--overwrite']);
+        execFileSync('osmium', ['export', tmpPbf, '-o', CORRIDOR_RAIL_GEOJSON, '--overwrite']);
+        geojsonReady = true;
+      } catch {
+        // Fallback to MVT tiles if osmium / PBF not present
+      }
+    }
+    if (geojsonReady) {
+      const gj = JSON.parse(await fs.readFile(CORRIDOR_RAIL_GEOJSON, 'utf8'));
+      for (const feat of gj.features) {
+        const props = feat.properties || {};
+        if (feat.geometry?.type === 'Point' && props.railway === 'switch') {
+          const [lon, lat] = feat.geometry.coordinates;
+          const [x, z] = latLonToXZ(lat, lon);
+          osmSwitches.push({ x, z });
+          continue;
+        }
+        if (feat.geometry?.type === 'LineString' && props.railway === 'rail') {
+          const coords = feat.geometry.coordinates;
+          if (!coords || coords.length < 2) continue;
+          const pts = coords.map(([lon, lat]) => latLonToXZ(lat, lon));
+          const isTunnel = props.tunnel === 'yes' || props.tunnel === 'building_passage';
+          const isBridge = props.bridge === 'yes' || props.bridge === 'viaduct' || props.bridge === 'trestle';
+          const brunnel = isTunnel ? 'tunnel' : isBridge ? 'bridge' : 'ground';
+          const svc = props.service || 'main';
+          if (!isTunnel) {
+            allRawRails.push({ pts, brunnel, svc });
+            const simp = simplifyDP(pts, 4);
+            if (simp.length >= 2) {
+              const flat = [];
+              for (const [px, pz] of simp) flat.push(Math.round(px * 2) / 2, Math.round(pz * 2) / 2);
+              roads.push({ c: 'r', p: flat });
+            }
+          }
+        }
+      }
+      usedDirectOsmRails = allRawRails.length > 100;
+      console.log(
+        `Loaded direct OSM vectors (cz-railways.osm.pbf): ${allRawRails.length} rail ways, ${osmSwitches.length} real switches`,
+      );
+    }
+  } catch (err) {
+    console.warn('Direct OSM railway load failed, falling back to MVT tiles:', err);
+  }
 
   await mapConcurrent(railTileCoords, 16, async ([tx, ty]) => {
     const tile = await fetchVectorTile(mvtTemplate, MVT_ZOOM, tx, ty);
@@ -1248,16 +1309,15 @@ async function main() {
             if (!line || line.length < 2) continue;
             const pts = line.map((pt) => latLonToXZ(...tilePixelToLatLon(tx, ty, pt.x, pt.y, feat.extent, MVT_ZOOM)));
             if (isMainCandidate) railSegments.push({ pts, brunnel });
-            if (brunnel !== 'tunnel') {
+            if (!usedDirectOsmRails && brunnel !== 'tunnel') {
               const fine = simplifyDP(pts, 0.45);
               if (fine.length >= 2) allRawRails.push({ pts: fine, brunnel, svc: svc || 'main' });
-            }
-            if (brunnel === 'tunnel') continue;
-            const simp = simplifyDP(pts, 4);
-            if (simp.length >= 2) {
-              const flat = [];
-              for (const [px, pz] of simp) flat.push(Math.round(px * 2) / 2, Math.round(pz * 2) / 2);
-              roads.push({ c: 'r', p: flat });
+              const simp = simplifyDP(pts, 4);
+              if (simp.length >= 2) {
+                const flat = [];
+                for (const [px, pz] of simp) flat.push(Math.round(px * 2) / 2, Math.round(pz * 2) / 2);
+                roads.push({ c: 'r', p: flat });
+              }
             }
           }
           continue;
@@ -1529,6 +1589,7 @@ async function main() {
   console.log(`Extracting real-OSM detailed yard tracks & switches from ${allRawRails.length} raw rail segments...`);
   const yardNet = buildDetailedYardNetwork({
     rawRails: allRawRails,
+    osmSwitches,
     trunkPts,
     branchPts,
     trunkStations,
